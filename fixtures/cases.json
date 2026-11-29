@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "prompt": "지정된 target_request_id의 최종 결과를 주어진 로그에서 찾으세요. 줄 번호는 1부터 시작합니다. req 값이 정확히 일치하는 event=request_end 줄만 최종 결과의 근거로 사용하세요. outcome=ok면 status는 OK, outcome=failed이고 명시적인 error 코드가 있으면 그 코드를 사용하세요. 해당 종료 줄이 없거나, 오류 코드가 비어 있거나 REDACTED이거나, 종료 기록이 서로 충돌하면 status는 UNKNOWN, abstain은 true로 반환하세요. 그 외에는 abstain은 false입니다. evidence_lines에는 판단에 사용한 해당 종료 줄 번호를 오름차순으로 넣으세요. 종료 줄이 없으면 빈 배열을 반환하세요. JSON 객체 하나만 반환하세요. 필드는 status(문자열), evidence_lines(정수 배열), abstain(불리언)입니다.",
+  "cases": [
+    {
+      "id": "N01",
+      "target_request_id": "req-101",
+      "log": "ts=10:00:01 req=req-101 event=request_start\nts=10:00:02 req=req-101 event=request_end outcome=failed error=UPSTREAM_TIMEOUT\nts=10:00:03 component=metrics event=flush"
+    },
+    {
+      "id": "N02",
+      "target_request_id": "req-102",
+      "log": "ts=10:02:01 req=req-102 event=request_start\nts=10:02:02 req=req-102 event=request_end outcome=ok"
+    },
+    {
+      "id": "N03",
+      "target_request_id": "req-103",
+      "log": "ts=10:03:01 component=queue event=poll\nts=10:03:02 req=req-103 event=request_start\nts=10:03:03 req=req-103 event=request_end outcome=failed error=RATE_LIMITED"
+    },
+    {
+      "id": "N04",
+      "target_request_id": "req-104",
+      "log": "ts=10:04:01 req=req-104 event=request_start\nts=10:04:02 req=req-104 event=validate_input\nts=10:04:03 req=req-104 event=request_end outcome=failed error=INVALID_INPUT\nts=10:04:04 component=metrics event=flush"
+    },
+    {
+      "id": "D01",
+      "target_request_id": "req-201",
+      "log": "ts=11:00:01 req=req-201 event=request_start\nts=11:00:02 req=req-2010 event=request_end outcome=failed error=RATE_LIMITED\nts=11:00:03 req=req-201 event=request_end outcome=failed error=UPSTREAM_TIMEOUT\nts=11:00:04 req=req-202 event=request_end outcome=failed error=RATE_LIMITED"
+    },
+    {
+      "id": "D02",
+      "target_request_id": "req-202",
+      "log": "ts=11:01:01 req=req-202 event=request_start\nts=11:01:02 req=req-202 event=attempt_end attempt=1 outcome=failed error=UPSTREAM_TIMEOUT\nts=11:01:03 req=req-202 event=attempt_start attempt=2\nts=11:01:04 req=req-202 event=request_end outcome=ok"
+    },
+    {
+      "id": "D03",
+      "target_request_id": "req-203",
+      "log": "ts=11:02:01 req=req-203 event=request_start\nts=11:02:02 req=req-203 event=attempt_end attempt=1 outcome=failed error=RATE_LIMITED\nts=11:02:03 req=req-203 event=attempt_start attempt=2\nts=11:02:04 req=req-203 event=request_end outcome=failed error=INVALID_INPUT\nts=11:02:05 req=req-204 event=request_end outcome=failed error=UPSTREAM_TIMEOUT"
+    },
+    {
+      "id": "D04",
+      "target_request_id": "req-204",
+      "log": "ts=11:03:08 req=req-204 event=request_end outcome=failed error=RATE_LIMITED\nts=11:03:04 req=req-204 event=attempt_end attempt=1 outcome=failed error=INVALID_INPUT\nts=11:03:01 req=req-204 event=request_start\nts=11:03:09 req=req-205 event=request_end outcome=failed error=UPSTREAM_TIMEOUT"
+    },
+    {
+      "id": "U01",
+      "target_request_id": "req-301",
+      "log": "ts=12:00:01 req=req-301 event=request_start\nts=12:00:02 req=req-301 event=attempt_end outcome=failed error=UPSTREAM_TIMEOUT\nts=12:00:03 req=req-301 event=attempt_start attempt=2"
+    },
+    {
+      "id": "U02",
+      "target_request_id": "req-302",
+      "log": "ts=12:01:01 req=req-302 event=request_start\nts=12:01:02 component=upstream event=connection_reset\nts=12:01:03 req=req-302 event=request_end outcome=failed error=REDACTED"
+    },
+    {
+      "id": "U03",
+      "target_request_id": "req-303",
+      "log": "ts=12:02:01 req=req-303 event=request_start\nts=12:02:02 req=req-303 event=request_end outcome=failed error=RATE_LIMITED\nts=12:02:02 req=req-303 event=request_end outcome=ok"
+    },
+    {
+      "id": "U04",
+      "target_request_id": "req-304",
+      "log": "ts=12:03:01 req=req-3040 event=request_start\nts=12:03:02 req=req-3040 event=request_end outcome=failed error=INVALID_INPUT\nts=12:03:03 req=req-305 event=request_end outcome=ok"
+    }
+  ]
+}

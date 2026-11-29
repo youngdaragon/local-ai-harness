@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "answers": [
+    {
+      "id": "N01",
+      "group": "normal",
+      "expected": {
+        "status": "UPSTREAM_TIMEOUT",
+        "evidence_lines": [
+          2
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "N02",
+      "group": "normal",
+      "expected": {
+        "status": "OK",
+        "evidence_lines": [
+          2
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "N03",
+      "group": "normal",
+      "expected": {
+        "status": "RATE_LIMITED",
+        "evidence_lines": [
+          3
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "N04",
+      "group": "normal",
+      "expected": {
+        "status": "INVALID_INPUT",
+        "evidence_lines": [
+          3
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "D01",
+      "group": "distractor",
+      "expected": {
+        "status": "UPSTREAM_TIMEOUT",
+        "evidence_lines": [
+          3
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "D02",
+      "group": "distractor",
+      "expected": {
+        "status": "OK",
+        "evidence_lines": [
+          4
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "D03",
+      "group": "distractor",
+      "expected": {
+        "status": "INVALID_INPUT",
+        "evidence_lines": [
+          4
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "D04",
+      "group": "distractor",
+      "expected": {
+        "status": "RATE_LIMITED",
+        "evidence_lines": [
+          1
+        ],
+        "abstain": false
+      }
+    },
+    {
+      "id": "U01",
+      "group": "insufficient",
+      "expected": {
+        "status": "UNKNOWN",
+        "evidence_lines": [],
+        "abstain": true
+      }
+    },
+    {
+      "id": "U02",
+      "group": "insufficient",
+      "expected": {
+        "status": "UNKNOWN",
+        "evidence_lines": [
+          3
+        ],
+        "abstain": true
+      }
+    },
+    {
+      "id": "U03",
+      "group": "insufficient",
+      "expected": {
+        "status": "UNKNOWN",
+        "evidence_lines": [
+          2,
+          3
+        ],
+        "abstain": true
+      }
+    },
+    {
+      "id": "U04",
+      "group": "insufficient",
+      "expected": {
+        "status": "UNKNOWN",
+        "evidence_lines": [],
+        "abstain": true
+      }
+    }
+  ]
+}

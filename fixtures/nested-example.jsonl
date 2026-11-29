@@ -1,0 +1,3 @@
+{"req":"demo-1","event":"request_start"}
+{"req":"demo-10","event":"request_end","outcome":"ok"}
+{"req":"demo-1","event":"request_end","result":{"outcome":"failed","error":"RATE_LIMITED"}}

@@ -1,0 +1,9 @@
+__pycache__/
+/docs/superpowers/
+# Local run records and experiment results
+.runs/
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.log
