@@ -17,6 +17,7 @@ python harness.py eval
 
 ## 선택 기능
 
-- 중첩 JSONL 결과의 검수에는 로컬 Ollama를 사용할 수 있습니다. 신뢰할 수 있는 무료 검수 어댑터는 `run --free-config`로 지정합니다.
-- `dispatch`는 독립 워커를 실행하고 검수 상태를 저장합니다. 로컬 Laya로 워커를 선택하거나 `--reviewers`로 최종 검수 어댑터를 지정할 수 있습니다. [디스패치 설계](docs/dispatch-plan.md)
+- 중첩 JSONL 결과의 검수에는 로컬 Ollama를 사용할 수 있습니다. `dispatch`는 독립 워커를 실행하고 최종 검수 상태를 저장합니다. [디스패치 설계](docs/dispatch-plan.md)
+- 무료 검수 어댑터 설정은 `provider`(`antigravity`, `grok`, `copilot`, `opencode` 중 하나)와 `argv`(실행 파일의 절대 경로로 시작하는 인자 배열, Windows에서는 `.exe`) 두 키로 구성합니다. `run --free-config`에는 설정 객체 하나를, `dispatch --reviewers`에는 공급자마다 설정 객체 하나를 우선순위 순으로 담은 JSON 배열을 지정합니다.
+- Laya 워커 선택을 사용하려면 `python -m pip install --target .runs/laya laya==0.5.3`으로 설치하고 `python route_laya.py --preload`로 체크포인트를 준비합니다.
 - Jev 라우팅은 기본으로 꺼져 있습니다. `dispatch --use-jev`를 지정하면 Laya의 저신뢰 작업에 대해 외부 OpenCode 모델에 완료 기준과 근거 요약을 보내 경로 선택을 요청합니다.
