@@ -191,7 +191,8 @@ def review(request, criteria, worker, model, port):
         prompt += (" Judge required behavior by tracing data through the whole module. An importable module "
                    "that provides the requested functions is complete. Revisions require a concrete violation "
                    "of the specification. Give a one-sentence reason in the JSON verdict.")
-    prompt += (f"\n\nCriteria: {criteria}\n\nRequest:\n{instructions(request)}\n\n"
+    original = {key: value for key, value in request.items() if key != "handoff"}
+    prompt += (f"\n\nCriteria: {criteria}\n\nRequest:\n{instructions(original)}\n\n"
                f"Candidate:\n{worker['artifact']['result']}")
     body = {**chat_body(request, prompt), "format": REVIEW_FORMAT}
     # Reconciliation review has reached the shorter generation limit on local Ollama.

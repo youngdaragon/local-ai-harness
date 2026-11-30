@@ -207,11 +207,19 @@ def reconciliation_details(args, metrics):
     return report
 
 
+def customer_name(name):
+    return " ".join(unicodedata.normalize("NFKC", name).split())
+
+
 def dedup(args, metrics):
+    if getattr(args, "details", False):
+        return dedup_details(args)
+    if getattr(args, "task_id", None) is not None:
+        raise InputError("task_id_requires_details")
     groups = {}
     for row in rows(args.input, ("id", "name"), getattr(args, "sheet", None)):
         key = row["id"].strip()
-        name = " ".join(unicodedata.normalize("NFKC", row["name"]).split())
+        name = customer_name(row["name"])
         if not key or not name:
             raise Hold("missing_identity")
         groups.setdefault(key, set()).add(name)
@@ -227,6 +235,55 @@ def dedup(args, metrics):
         else:
             raise Hold("conflicting_names")
     return result
+
+
+def confirmed_customer_name(key, names, note):
+    if len(note) != 1 or "" in names:
+        return None
+    identifier, separator, name = note[0]["quote"].partition(":")
+    if separator and identifier.strip() == key:
+        return names.get(customer_name(name).casefold())
+    return None
+
+
+def dedup_details(args):
+    task_id = args.task_id if args.task_id is not None else args.input.stem
+    if not task_id.strip() or len(task_id) > 256:
+        raise InputError("invalid_task_id")
+    source = {"table": str(args.input.resolve()), "sheet": args.sheet}
+    note = []
+    if args.note:
+        source["note"] = str(args.note.resolve())
+        note = read(args.note).splitlines()
+    groups, result, evidence, unverified = {}, {}, {}, []
+    for number, row in enumerate(rows(args.input, ("id", "name"), args.sheet), 1):
+        key = row["id"].strip()
+        record = {"record": number, "name": row["name"]}
+        if not key:
+            unverified.append({"id": None, "reason": "missing_identity", "evidence": [record]})
+        else:
+            groups.setdefault(key, []).append(record)
+    for key, records in groups.items():
+        names = {}
+        for record in records:
+            name = customer_name(record["name"])
+            names.setdefault(name.casefold(), name)
+        if len(names) == 1 and "" not in names:
+            result[key] = next(iter(names.values()))
+            evidence[key] = records
+            continue
+        quoted = [{"line": number, "quote": line} for number, line in enumerate(note, 1)
+                  if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(key) + r"(?![A-Za-z0-9_-])", line)]
+        confirmed = confirmed_customer_name(key, names, quoted)
+        if confirmed:
+            result[key] = confirmed
+            evidence[key] = records + quoted
+            continue
+        reason = "missing_identity" if "" in names else "conflicting_names"
+        unverified.append({"id": key, "reason": reason, "evidence": records, "note": quoted})
+    status = "partial" if unverified and result else "held" if unverified else "confirmed"
+    return {"task_id": task_id, "source": source, "status": status, "result": result,
+            "evidence": evidence, "unverified": unverified}
 
 
 def matches(root, term, glob, exclude=None):
@@ -406,6 +463,8 @@ def add_commands(commands):
     orders.add_argument("--note", type=Path)
 
     names = command(dedup)
+    names.add_argument("--details", action="store_true", help="return confirmed customers and unresolved evidence")
+    names.add_argument("--task-id", help="upstream task ID for the detailed result")
     names.add_argument("--input", required=True, type=Path)
     names.add_argument("--sheet", help="worksheet name for XLSX input")
     names.add_argument("--note", type=Path)
@@ -447,9 +506,9 @@ def run(args):
         code = 0
         if getattr(args, "details", False):
             report = result["result"]
-            if report["errors"]:
+            if report.get("errors"):
                 code = 1
-            elif report["unassigned"]:
+            elif report.get("unassigned") or report.get("unverified"):
                 code = 2
     except Hold as error:
         result, code = {"hold": str(error)}, 2

@@ -8,6 +8,39 @@ import wave
 
 
 class WorkloadCLI(unittest.TestCase):
+    def test_dedup_details_returns_confirmed_customers_alongside_conflict(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "customers.csv").write_text(
+                "id,name\nC-3301,Yoonseul Bak\nC-3301,yoonseul  bak\n"
+                "C-3302,Draven Okpara\nC-3302,Draven Okafor\n"
+                "C-3303,Mireu Tan\nC-3304, Ilse Varga \n", encoding="utf-8")
+            (root / "note.txt").write_text(
+                "C-3302는 법적 이름을 확인 중이니 임의로 하나를 고르지 마세요.", encoding="utf-8")
+            process = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parents[1] / "harness.py"),
+                 "dedup", "--details", "--task-id", "customer-review", "--input", "customers.csv",
+                 "--note", "note.txt"], cwd=root, capture_output=True, text=True)
+            self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+            report = json.loads(process.stdout)["result"]
+            self.assertEqual(report["task_id"], "customer-review")
+            self.assertEqual(report["status"], "partial")
+            self.assertEqual(report["result"], {
+                "C-3301": "Yoonseul Bak", "C-3303": "Mireu Tan", "C-3304": "Ilse Varga"})
+            self.assertEqual(report["evidence"]["C-3301"], [
+                {"record": 1, "name": "Yoonseul Bak"}, {"record": 2, "name": "yoonseul  bak"}])
+            self.assertEqual([row["record"] for row in report["unverified"][0]["evidence"]], [3, 4])
+            self.assertEqual(report["unverified"][0]["id"], "C-3302")
+            self.assertEqual(report["unverified"][0]["note"][0]["line"], 1)
+            self.assertEqual(json.loads(process.stdout)["model_calls"], 0)
+            (root / "note.txt").write_text("C-3302: Draven Okafor", encoding="utf-8")
+            confirmed = subprocess.run(process.args, cwd=root, capture_output=True, text=True)
+            self.assertEqual(confirmed.returncode, 0, confirmed.stdout + confirmed.stderr)
+            corrected = json.loads(confirmed.stdout)["result"]
+            self.assertEqual(corrected["result"]["C-3302"], "Draven Okafor")
+            self.assertEqual(corrected["evidence"]["C-3302"][-1],
+                             {"line": 1, "quote": "C-3302: Draven Okafor"})
+
     def test_unrelated_quote_cannot_assign_team_or_report_reason(self):
         from types import SimpleNamespace
         from unittest.mock import patch

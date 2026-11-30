@@ -1,7 +1,9 @@
 import json
 from gateway_fixture_env import setUpModule
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import harness
 
@@ -134,6 +136,26 @@ class Ollama(unittest.TestCase):
         self.assertEqual(report["stages"]["ollama"]["output_tokens"], 12)
         self.assertFalse(report["needs_review"])
         self.assertEqual(self.requests[0]["options"]["num_predict"], 128)
+
+    def test_approved_local_model_runs_without_laya_and_records_direct_delivery(self):
+        with TemporaryDirectory() as directory:
+            traces = Path(directory) / "traces"
+            with patch.dict("os.environ", {"HARNESS_LAYA_ROOT": str(Path(directory) / "no-router"),
+                                          "HARNESS_GATEWAY_TRACES": str(traces)}):
+                report = self.run_case()
+            self.assertEqual(report["result"], {
+                "status": "RATE_LIMITED", "evidence_lines": [2], "abstain": False,
+            })
+            self.assertEqual(report["stages"]["ollama"]["calls"], 1)
+            self.assertEqual(len(self.requests), 1)
+            events = [json.loads(line) for line in next(traces.glob("*.jsonl")).read_text().splitlines()]
+            self.assertEqual([event["event"] for event in events],
+                             ["route_start", "backend_start", "backend_return"])
+            self.assertEqual(events[0]["routing"], "fixed_local")
+            self.assertEqual(events[1]["policy"], "fixed_local")
+            self.assertIsNone(events[1]["decision"])
+            self.assertTrue(all(event["model"] == "gemma3:1b" and event["role"] == "verify log outcome"
+                                for event in events))
 
     def test_upstream_failure_label_cannot_complete_verification(self):
         self.generation = {"failure": "verified"}

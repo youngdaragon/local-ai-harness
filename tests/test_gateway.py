@@ -13,12 +13,14 @@ class RequiredGateway(unittest.TestCase):
         for selected, confidence, policy in (("model", .9, "laya"), ("hold", .8, "evaluated_fallback")):
             with self.subTest(selected=selected), TemporaryDirectory() as tmp, \
                     patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
-                    patch("route_laya.predict", return_value={"selected": selected, "confidence": confidence}):
+                    patch("route_laya.predict", return_value={"selected": selected, "confidence": confidence}) as predict:
                 with gateway.call("model", "review"):
                     pass
                 events = [json.loads(s) for s in next(Path(tmp).glob("*.jsonl")).read_text().splitlines()]
                 self.assertEqual([e["event"] for e in events], ["route_start", "backend_start", "backend_return"])
+                self.assertEqual(events[0]["routing"], "laya")
                 self.assertEqual(events[1]["policy"], policy)
+                predict.assert_called_once()
 
     def test_trace_path_failure_is_reported_before_inference(self):
         import gateway

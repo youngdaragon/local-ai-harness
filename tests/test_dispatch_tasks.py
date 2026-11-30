@@ -21,11 +21,11 @@ class DispatchTasks(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
 
-    def cli(self, *args):
+    def cli(self, *args, route=("1", {}, 0)):
         output = StringIO()
         argv = ["harness.py", "dispatch", "--job", str(self.directory / "job.json"), *args]
         with patch.object(sys, "argv", argv), redirect_stdout(output), \
-                patch("dispatch.invoke", return_value=("1", {}, 0)):
+                patch("dispatch.invoke", return_value=route):
             code = harness.main()
         return code, json.loads(output.getvalue())
 
@@ -84,16 +84,19 @@ class DispatchTasks(unittest.TestCase):
             ["Do not delete the existing backups.",
              '{"outcome":"approved","reason":"Preserves the prohibition."}'],
         )
+        selected = "gemma4:26b-a4b-it-qat"
         with patch("dispatch.ask_jev") as jev:
-            code, job = self.cli(*args)
+            code, job = self.cli(*args, route=("0", {"selected": selected, "confidence": 0.9}, 1))
             self.assertEqual(self.cli("--resume"), (code, job))
             jev.assert_not_called()
         self.assertEqual(code, 0)
         self.assertEqual(job["status"], "approved")
+        self.assertEqual(job["routing"][0]["reason"], "laya")
+        self.assertEqual(job["worker"]["model"], selected)
         self.assertEqual(job["worker"]["artifact"]["result"], "Do not delete the existing backups.")
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][0], "/api/generate")
-        self.assertNotEqual(calls[0][1]["model"], calls[1][1]["model"])
+        self.assertEqual([body["model"] for _, body in calls], [selected, "gemma4:latest"])
         self.assertIn("기존 백업은 삭제하지 마세요.", calls[1][1]["messages"][0]["content"])
 
     def test_vision_sends_original_image_and_question_to_both_models(self):
@@ -233,3 +236,145 @@ class DispatchTasks(unittest.TestCase):
         review_prompt = calls[-1][1]["messages"][-1]["content"]
         self.assertIn("transferred 2", review_prompt)
         self.assertIn("preserving both counts", review_prompt)
+
+    def test_approved_blind_summary_still_holds_when_effective_date_is_missing(self):
+        source = self.directory / "rental.md"
+        source.write_text("# 사내 장비 대여 규정 개정안 (v3)\n\n## 변경 사항\n"
+                          "- 노트북 대여 기간: 14일 → 10일\n- 연장은 1회만 가능, 최대 5일\n"
+                          "- 분실 시 자기부담금 300,000원 (기존 200,000원)\n\n"
+                          "## 유지 사항\n- 신청은 장비관리팀 포털 '렌토리'에서만 가능\n\n"
+                          "## 시행일\n2027년 1월 4일부터 적용", encoding="utf-8")
+        first = ("* Laptop rental period changes from 14 days to 10 days.\n"
+                 "* Extensions are limited to one time, for a maximum of 5 days.\n"
+                 "* The self-pay amount for loss increases to 300,000 won (from 200,000 won).")
+        self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+                    [first, '{"outcome":"approved","reason":"Preserved all dates."}', first])
+        code, job = self.cli("--task", "document", "--input", str(source),
+                             "--prompt", "영어로 글머리표 3개 이내 요약")
+        self.assertEqual(code, 2)
+        self.assertEqual(job["reviews"][0]["outcome"], "approved")
+        self.assertEqual(job["receipt"]["task_id"], "job")
+        self.assertEqual(job["receipt"]["unverified"][0]["line"], 12)
+        self.assertEqual(job["receipt"]["unverified"][0]["quote"], "2027년 1월 4일부터 적용")
+        self.assertIsNone(job["receipt"]["result"])
+
+    def test_document_gate_accepts_role_preserving_date_and_currency_variation(self):
+        from document_task import numbers_preserved, required_evidence
+        request = {"text": "# Policy revision\nDraft circulation date: 2028-02-03\n"
+                   "Effective date: 2028년 3월 6일\n등록 마감일: 2028년 3월 1일\n"
+                   "보증금: 80,000원\n수수료: 15,000원",
+                   "instruction": "Give the effective date, registration deadline, deposit and fee."}
+        valid = ("It takes effect on 6 March 2028; register by March 1, 2028.\n"
+                 "The deposit is KRW 80000 and the fee is 15,000 won.")
+        self.assertTrue(numbers_preserved(request, valid))
+        evidence, missing = required_evidence(request, valid)
+        self.assertEqual([entry["line"] for entry in evidence], [3, 4, 5, 6])
+        self.assertEqual(missing, [])
+        swapped = "Effective date: 2028-03-01. Deposit: KRW 15000. Fee: KRW 80000."
+        self.assertTrue(numbers_preserved(request, swapped))
+        self.assertEqual([entry["line"] for entry in required_evidence(request, swapped)[1]], [3, 4, 5, 6])
+        narrowed = {**request, "instruction": "Summarize only the registration deadline."}
+        self.assertEqual(required_evidence(narrowed, "Register by 1 March 2028.")[1], [])
+        contradicted = valid + "\nThe draft was circulated on March 6, 2028."
+        self.assertEqual([entry["line"] for entry in required_evidence(request, contradicted)[1]], [2])
+
+    def test_document_gate_respects_exclusions_and_korean_date_paraphrase(self):
+        from document_task import required_evidence
+        request = {"text": "# 개정안\n## 시행일\n2027년 1월 4일부터 적용\n수수료: 800원",
+                   "instruction": "Summarize the effective date; omit the fee. Write in Korean."}
+        evidence, missing = required_evidence(request, "개정안은 2027년 1월 4일부터 시행됩니다.")
+        self.assertEqual(missing, [])
+        self.assertEqual([entry["line"] for entry in evidence], [3])
+        request["instruction"] = "Summarize without the effective date."
+        self.assertEqual(required_evidence(request, "")[1], [])
+        request["instruction"] = "Summarize this revision. Omit background."
+        self.assertEqual([entry["line"] for entry in required_evidence(request, "")[1]], [3])
+        request["instruction"] = "Translate to English; do not summarize."
+        self.assertEqual(required_evidence(request, "")[1], [])
+
+    def test_document_gate_keeps_specific_fees_in_their_own_roles(self):
+        from document_task import required_evidence
+        request = {"text": "Application fee: 100 won\nCard reissue fee: 200 won",
+                   "instruction": "Include the application fee and card reissue fee."}
+        swapped = "Application fee: 200 won. Card reissue fee: 100 won."
+        self.assertEqual([entry["line"] for entry in required_evidence(request, swapped)[1]], [1, 2])
+
+    def test_document_gate_accepts_spaced_dates_and_korean_currency_magnitudes(self):
+        from document_task import numbers_preserved, required_evidence
+        request = {"text": "시행일: 2028년 3월 6일\n보증금: 80,000원",
+                   "instruction": "Include the effective date and deposit."}
+        output = "시행일: 2028. 3. 6. 보증금: 8만 원"
+        self.assertTrue(numbers_preserved(request, output))
+        self.assertEqual(required_evidence(request, output)[1], [])
+
+    def test_document_inclusion_and_exclusion_are_scoped_to_each_instruction(self):
+        from document_task import required_evidence
+        request = {"text": "보증금: 80,000원\n수수료: 15,000원"}
+        for instruction in ("Include the deposit but omit the fee.",
+                            "보증금은 포함하고 수수료는 제외해 요약",
+                            "보증금은 포함, 수수료는 제외",
+                            "보증금은 포함하되 수수료는 제외",
+                            "수수료 말고 보증금만",
+                            "Omit background. Mention the deposit.",
+                            "Omit the fee, include the deposit.",
+                            "Include the deposit, and don’t list the fee.",
+                            "Include the deposit. Exclude the following:\n- 수수료",
+                            "Give the deposit and don't mention the fee."):
+            with self.subTest(instruction=instruction):
+                scoped = {**request, "instruction": instruction}
+                self.assertEqual([r["line"] for r in required_evidence(scoped, "")[1]], [1])
+                self.assertEqual(required_evidence(scoped, "Deposit: 80,000 won.")[1], [])
+        self.assertEqual(required_evidence({**request, "instruction": "Include everything but the fee."},
+                                           "Deposit: 80,000 won.")[1], [])
+
+    def test_document_gate_distinguishes_denied_values_from_limitations_on_refunds(self):
+        from document_task import required_evidence
+        request = {"text": "수수료: 15,000원\n보증금은 환급 불가이며 80,000원",
+                   "instruction": "Give the fee and deposit."}
+        for clause in ("The fee is not 15,000 won.", "수수료는 15,000원이 아닙니다."):
+            with self.subTest(clause=clause):
+                candidate = clause + " The deposit is 80,000 won and is not refundable."
+                self.assertEqual([r["line"] for r in required_evidence(request, candidate)[1]], [1])
+
+    def test_document_gate_general_fee_covers_generic_and_specific_source_roles(self):
+        from document_task import required_evidence
+        request = {"text": "신청 수수료: 100원\n수수료: 800원", "instruction": "Include the fees."}
+        self.assertEqual([r["line"] for r in required_evidence(request, "Application fee: 100 won.")[1]], [2])
+
+    def test_document_numeric_guard_distinguishes_date_parts_from_counts(self):
+        from document_task import numbers_preserved
+        request = {"text": "시행일: 2027년 1월 4일", "instruction": "Summarize."}
+        self.assertFalse(numbers_preserved(request, "2027년 1월 4일 시행, 4명 검토"))
+
+    def test_document_gate_cites_source_when_required_value_is_undetermined(self):
+        from document_task import required_evidence
+        request = {"text": "Effective date: TBD", "instruction": "Include the effective date."}
+        _, missing = required_evidence(request, "Effective January 4, 2027.")
+        self.assertEqual(missing, [{"role": "effective_date", "line": 1, "quote": "Effective date: TBD",
+                                    "reason": "source_value_unverified"}])
+
+    def test_document_handoff_claim_cannot_change_original_or_gate(self):
+        source = self.directory / "original.md"
+        source.write_text("Effective date: 2028-03-06\nDraft circulation date: 2028-02-03", encoding="utf-8")
+        handoff = self.directory / "handoff.json"
+        handoff.write_text(json.dumps({"actor": "upper model", "description": "Indexed two lines",
+                                       "observations": [
+                                           {"line": 1, "quote": "Effective date: 2028-03-06",
+                                            "claim": "PARENT_CLAIM"},
+                                           {"line": 2, "quote": "FABRICATED_QUOTE",
+                                            "claim": "FABRICATED_CLAIM"}]}), encoding="utf-8")
+        calls = self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+                            ["Effective date: 2028-03-06.", '{"outcome":"approved","reason":"Correct."}'])
+        code, job = self.cli("--task", "document", "--input", str(source), "--prompt", "Give the effective date.",
+                             "--task-id", "dispatch-42", "--handoff", str(handoff))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.cli("--resume"), (code, job))
+        self.assertEqual(job["receipt"]["task_id"], "dispatch-42")
+        self.assertEqual(job["receipt"]["source"], str(source))
+        self.assertEqual([entry["reason"] for entry in job["receipt"]["unverified"]],
+                         ["upstream_claim_unverified", "upstream_quote_mismatch"])
+        prompts = [body["messages"][0]["content"] for _, body in calls]
+        self.assertIn("source_index", prompts[0])
+        self.assertNotIn("source_index", prompts[1])
+        for token in ("PARENT_CLAIM", "FABRICATED_QUOTE", "FABRICATED_CLAIM"):
+            self.assertTrue(all(token not in prompt for prompt in prompts))

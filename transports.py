@@ -137,7 +137,7 @@ def ollama_worker():
             raise UpstreamFailure("model_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
         endpoint = "/api/chat" if mode == "chat" else "/api/generate"
-        with gateway.call(model, role):
+        with gateway.call(model, role, fixed_local=True):
             print("generate", flush=True)
             generation = local_json("POST", port, endpoint, payload)
         print(json.dumps({"generation": generation}))

@@ -8,6 +8,7 @@ from time import monotonic
 
 import codegen
 import dispatch_tasks
+import document_task
 from harness import INPUT_BYTES, ROOT, read_local, result, scan, valid_free_config
 from route_laya import resolve_worker
 from route_jev import ask_jev, execute_choice
@@ -34,6 +35,8 @@ def add_command(commands):
     parser.add_argument("--source-language")
     parser.add_argument("--target-language")
     parser.add_argument("--prompt", help="question for an image or instruction for a document")
+    parser.add_argument("--task-id", help="upstream task ID for a new document dispatch")
+    parser.add_argument("--handoff", type=Path, help="advisory source observations for a new document dispatch")
     parser.add_argument("--request-id")
     parser.add_argument("--log", type=Path)
     parser.add_argument("--format", choices=("kv", "jsonl"))
@@ -70,13 +73,16 @@ def read_job(path):
     worker = job["worker"]
     if not isinstance(request, dict):
         raise InputError("invalid_job")
+    if "handoff" in request and (request.get("task") != "document"
+                                 or not document_handoff_valid(request["handoff"])):
+        raise InputError("invalid_job")
     task = request.get("task")
     if task is None:
         valid = (all(isinstance(request.get(key), str) for key in ("format", "log", "request_id"))
                  and request["format"] in ("kv", "jsonl"))
         candidates = WORKERS
     else:
-        valid = (dispatch_tasks.valid_request(request)
+        valid = (dispatch_tasks.valid_request({key: value for key, value in request.items() if key != "handoff"})
                  and dispatch_tasks.bounded_text(job["criteria"], 2048))
         candidates = dispatch_tasks.WORKERS[task] if valid else {}
     if (job["status"] not in ("pending", "dispatching", "reviewing", "awaiting_approval", "approved")
@@ -93,6 +99,52 @@ def read_job(path):
                 or not isinstance(worker.get("artifact"), dict)))):
         raise InputError("invalid_job")
     return job
+
+
+def document_handoff_valid(handoff):
+    return (isinstance(handoff, dict)
+            and handoff.keys() == {"task_id", "source", "actor", "description", "observations"}
+            and all(dispatch_tasks.bounded_text(handoff[key], 2048)
+                    for key in ("task_id", "source", "actor", "description"))
+            and len(handoff["task_id"]) <= 256
+            and isinstance(handoff["observations"], list) and len(handoff["observations"]) <= 16
+            and all(isinstance(item, dict) and item.keys() == {"line", "quote", "claim"}
+                    and type(item["line"]) is int and item["line"] > 0
+                    and all(dispatch_tasks.bounded_text(item[key], 2048) for key in ("quote", "claim"))
+                    for item in handoff["observations"]))
+
+
+def document_handoff(args, path):
+    notes = {"actor": "harness", "description": "Read the original and extract text when needed.",
+             "observations": []}
+    if args.handoff is not None:
+        try:
+            notes = strict_json(read_local(args.handoff, 8192))
+        except (UnicodeError, ValueError, RecursionError) as error:
+            raise InputError("invalid_handoff") from error
+        if not isinstance(notes, dict) or notes.keys() != {"actor", "description", "observations"}:
+            raise InputError("invalid_handoff")
+    handoff = {**notes, "task_id": args.task_id if args.task_id is not None else path.stem,
+               "source": str(args.input.resolve())}
+    if not document_handoff_valid(handoff):
+        raise InputError("invalid_handoff")
+    return handoff
+
+
+def document_receipt(job):
+    request = job["request"]
+    handoff = request.get("handoff", {})
+    worker = job["worker"]
+    candidate = worker["artifact"].get("result") if worker else None
+    evidence, unverified = document_task.required_evidence(request, candidate)
+    for item in handoff.get("observations", []):
+        matched = document_task.source_quote(request["text"], item)
+        if matched:
+            evidence.append({"line": item["line"], "quote": item["quote"], "kind": "upstream_quote_match"})
+        unverified.append({**item, "reason": "upstream_claim_unverified" if matched else "upstream_quote_mismatch"})
+    return {"task_id": handoff.get("task_id"), "source": handoff.get("source"),
+            "status": job["status"], "result": candidate if job["status"] == "approved" else None,
+            "evidence": evidence, "unverified": unverified}
 
 
 def invoke(command, packet, timeout, limit, cwd=None, env=None):
@@ -239,6 +291,11 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
             reviewer_model = next((model for model in workers if model != worker["model"]), None)
             reviewers = [{"provider": "ollama", "model": reviewer_model}] if reviewer_model else []
             review_key = "model"
+            if task == "document":
+                _, missing = document_task.required_evidence(request, artifact["result"])
+                if missing:
+                    locally_valid = False
+                    worker["unverified"] = missing
         else:
             # External review sees selected evidence without IDs, paths or unrelated records.
             (decision, status), lines, scan_reason = scan(
@@ -282,13 +339,19 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 write_job(path, job)
                 return
             if entry["outcome"] in ("revise", "approved"):
-                job["revision"] = (entry["reason"] if entry["outcome"] == "revise"
-                                   else "CLI artifact failed the local evidence check")
+                job["revision"] = (entry["reason"] if entry["outcome"] == "revise" else
+                                   "CLI artifact failed the local evidence check")
+                if worker.get("unverified"):
+                    job["revision"] += "\nMissing required source facts: " + json.dumps(
+                        worker["unverified"], ensure_ascii=False)
                 write_job(path, job)
                 break
             write_job(path, job)
         if job["revision"] is None:
-            job.update(status="awaiting_approval", reason="no_local_review" if task else "no_free_review")
+            if worker.get("unverified"):
+                job.update(status="awaiting_approval", reason="required_source_facts_unverified")
+            else:
+                job.update(status="awaiting_approval", reason="no_local_review" if task else "no_free_review")
             break
     write_job(path, job)
 
@@ -298,10 +361,14 @@ def dispatch(args):
     request = None
     if args.retry_unavailable and not args.resume:
         raise InputError("retry_requires_resume")
+    if args.task != "document" and (args.handoff is not None or args.task_id is not None):
+        raise InputError("document_task_required")
     if args.task:
         if args.reviewers or args.use_jev or any(value is not None for value in (args.log, args.request_id, args.format)):
             raise InputError("conflicting_task_options")
         request = dispatch_tasks.read_request(args, read_local)
+        if args.task == "document":
+            request["handoff"] = document_handoff(args, path)
     elif any(value is not None for value in (args.input, args.source_language, args.target_language, args.prompt)):
         raise InputError("task_required")
     elif args.log or args.request_id:
@@ -323,8 +390,13 @@ def dispatch(args):
         exists = path.exists()
         if exists:
             job = read_job(path)
-            if request is not None and job["request"] != request:
-                raise InputError("job_request_mismatch")
+            if request is not None:
+                match = request == job["request"]
+                if ("handoff" in request and "handoff" not in job["request"]
+                        and args.handoff is None and args.task_id is None):
+                    match = {key: value for key, value in request.items() if key != "handoff"} == job["request"]
+                if not match:
+                    raise InputError("job_request_mismatch")
         elif args.resume or request is None:
             raise InputError("job_missing")
         else:
@@ -343,7 +415,10 @@ def dispatch(args):
         if not exists:
             write_job(path, job)
         run_job(path, job, reviewers, args.resume, args.retry_unavailable, args.use_jev)
-        print(json.dumps({key: value for key, value in job.items() if key != "request"}))
+        response = {key: value for key, value in job.items() if key != "request"}
+        if job["request"].get("handoff"):
+            response["receipt"] = document_receipt(job)
+        print(json.dumps(response))
         return 0 if job["status"] == "approved" else 2
     finally:
         lock.close()
