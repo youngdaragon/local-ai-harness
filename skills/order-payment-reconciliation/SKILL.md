@@ -12,8 +12,13 @@ $repo = 'C:/DEV/local-ai-harness'
 $ledgerArgs = @('reconcile', '--details', '--orders', $ordersPath, '--payments', $paymentsPath)
 if ($ordersSheet) { $ledgerArgs += @('--orders-sheet', $ordersSheet) }
 if ($paymentsSheet) { $ledgerArgs += @('--payments-sheet', $paymentsSheet) }
-if ($notePath) { $ledgerArgs += @('--note', $notePath) }
-$json = python (Join-Path $repo harness.py) @ledgerArgs
+$scriptPath = Join-Path $repo harness.py
+if ($notePath) {
+    $ledgerArgs += @('--note', $notePath)
+    $json = & (Join-Path $repo 'skills/run-with-gpu.ps1') -ScriptPath $scriptPath -TaskArgs $ledgerArgs
+} else {
+    $json = python $scriptPath @ledgerArgs
+}
 $status = $LASTEXITCODE
 if (-not $json) { throw "Harness returned no JSON (exit $status)." }
 if ($json.Length -gt 12000) {
@@ -25,6 +30,6 @@ if ($json.Length -gt 12000) {
 }
 ```
 
-The harness schedules both input readers and joins them before matching. Each reader checks the table locally. The existing local model route handles an ambiguous correction when there is evidence. Run the command once and inspect its JSON for every exit status. If it printed a report path, read its totals and exceptions programmatically and link the full report in your answer. Keep inputs intact. If an Orca worker is necessary for access to the checkout, dispatch one on the same host with the goal, role-to-path bindings and this command, use the orchestration skill's worker-start and worker_done protocol, and wait for its result. Link the current bot item with --item when applicable. Ordinary local reads already run concurrently.
+The harness schedules both input readers and joins them before matching. Each reader checks the table locally. The existing local model route handles an ambiguous correction when there is evidence. With a note, the shared GPU runner serializes the invocation with other home workloads. If an interrupted task leaves `.runs/gpu-active.txt`, identify that task and verify its processes and queued inference are finished before clearing the file. Run the command once and inspect its JSON for every exit status. If it printed a report path, read its totals and exceptions programmatically and link the full report in your answer. Keep inputs intact. If an Orca worker is necessary for access to the checkout, dispatch one on the same host with the goal, role-to-path bindings and this command, use the orchestration skill's worker-start and worker_done protocol, and wait for its result. Link the current bot item with --item when applicable. Ordinary local reads already run concurrently.
 
 Give one final answer in the originating chat. State the two sources and sheets, compare received minus ordered in won, and report all nonzero differences with order amount, assigned payments and their evidence. Record numbers count nonempty data records from 1 after the header, including CSV records spanning multiple lines. For correction evidence include the note quote. State totals, every unassigned amount and reason, and all errors. A difference with unassigned funds is provisional. An explicit payment ID absent from the orders appears among unassigned payments in this report. Missing totals on an input error mean the comparison could not be computed. Exit 2 retains partial evidence and exit 1 carries errors. If the evidence exceeds the reply size, save the full JSON to a new file in this chat's scratch directory and link it in the same answer with the totals and exception counts. Keep synthetic demonstrations labeled synthetic.

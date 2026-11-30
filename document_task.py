@@ -39,7 +39,7 @@ WON_NUMBER = r"[+-]?\d+(?:,\d{3})*"
 WON = re.compile(rf"(?<![\w.,+-])(?:(?:KRW|₩)\s*({WON_NUMBER})"
                  rf"|({WON_NUMBER})\s*(만)?\s*(?:원|won\b|KRW\b))", re.I)
 ROLES = {
-    "effective_date": (DATE, r"시행일|발효일|적용일|시행\s*날짜|시행(?:되|됩|합니|한|(?=$|\s|[.!?]))|발효(?:되|됩)|"
+    "effective_date": (DATE, r"시행일|발효일|적용일|시행\s*날짜|시행(?:되|됩|합니|하|한|(?=$|\s|[.!?]))|발효(?:되|됩|하)|"
                        r"\beffective(?: date)?\b|takes? effect|comes? into (?:effect|force)|goes? into effect|in force"),
     "registration_deadline": (DATE, r"등록\s*마감(?:일)?|registration deadline|register by"),
     "draft_circulation_date": (DATE, r"초안\s*배포일|draft circulation date|draft (?:was )?circulated"),
@@ -49,7 +49,8 @@ ROLES = {
     "card_reissue_fee": (WON, r"카드\s*재발급\s*수수료|\bcard (?:reissue|replacement) fees?\b"),
     "deductible": (WON, r"자기\s*부담금|\bdeductible\b|self-pay amount"),
 }
-CLAUSE_BREAK = re.compile(r"\n|[;!?]|\.(?=\s+|$)|,(?=\s)|\s+(?:and|while|whereas)\s+", re.I)
+CLAUSE_BREAK = re.compile(r"\n|[;!?]|\.(?=\s+|$)|,(?=\s)(?!\s+but\b)|"
+                          r"\s+(?:and|while|whereas)\s+", re.I)
 FEE_ROLES = {"application_fee", "card_reissue_fee"}
 OMIT = re.compile(
     r"\b(?:omit|exclude|without|leave out|skip|except|but|"
@@ -59,8 +60,12 @@ INSTRUCTION_ACTION = r"(?:(?:do not|don['’]t)\s+)?(?:include|mention|give|cove
 INSTRUCTION_BREAK = re.compile(
     rf"[\n;!?]|\.(?=\s+|$)|(?<=포함),\s*|(?<=하고)\s+|(?<=하되)\s+|(?<=빼고)\s+|(?<=말고)\s+"
     rf"|(?:,\s*(?:and\s+)?|\b(?:and|but)\s+)(?={INSTRUCTION_ACTION})", re.I)
-DENIED_WON = re.compile(r"\b(?:not|never)\s+(?:exactly\s+)?KRW\s+[+-]?\d+|"
-                        r"KRW\s+[+-]?\d+\s*(?:이|가)?\s*(?:아니|아닙)", re.I)
+CORRECTION_BREAK = re.compile(r",?\s+but\s+|(?<=아니라)\s*|(?<=아니고)\s*|(?<=아니며)\s*|(?<=아닌)\s*|(?<=이며)\s+", re.I)
+DENIED_WON = re.compile(r"\b(?:not|never)\s+(?:(?:be|exactly)\s+)?KRW\s+[+-]?\d+|"
+                        r"KRW\s+[+-]?\d+\s*(?:이|가|은|는)?\s*(?:아니|아닙|아닌|아님)", re.I)
+PENDING_DATE = r"미정|미확정|잠정|가안|보류|유보|검토\s*중|확정\s*(?:예정|전)|확정(?:되지|하지)\s*않"
+UNCONFIRMED_DATE = re.compile(r"\b(?:not|never|tentative|proposed|pending|tbd|undecided|unconfirmed)\b|"
+                              r"아니|아닙|아닌|아님|않|" + PENDING_DATE, re.I)
 
 
 def valid_request(request):
@@ -128,6 +133,36 @@ def fact_clauses(text):
     return CLAUSE_BREAK.split(text)
 
 
+def role_claims(text, heading_roles=()):
+    carry_roles = set()
+    for clause in fact_clauses(text):
+        parts = CORRECTION_BREAK.split(clause)
+        for index, part in enumerate(parts):
+            continuation = index or re.match(r"\s*(?:it (?:is|will be)\b|실제로)", part, re.I)
+            roles = roles_in(part) or (carry_roles if continuation else set()) or heading_roles
+            joined = part.rstrip().endswith("이며")
+            carry_roles = set(roles) if joined else set()
+            tail = parts[index + 1] if joined and index + 1 < len(parts) else ""
+            pending_tail = re.search(PENDING_DATE, tail)
+            tail_roles = roles_in(tail) if pending_tail else set()
+            for role in roles:
+                pattern, _ = ROLES[role]
+                found = values(pattern, part)
+                if not found:
+                    continue
+                peers = {r for r in roles if ROLES[r][0] is pattern}
+                denied = ((UNCONFIRMED_DATE.search(part) or (pending_tail and (not tail_roles or role in tail_roles)))
+                          if pattern is DATE
+                          else DENIED_WON.search(part))
+                if peers != {role}:
+                    yield role, "ambiguous", found
+                elif denied:
+                    carry_roles.add(role)
+                    yield role, "denied", found
+                else:
+                    yield role, "affirmed", found
+
+
 def required_evidence(request, candidate):
     instruction = request["instruction"]
     explicit, excluded = set(), set()
@@ -157,29 +192,31 @@ def required_evidence(request, candidate):
     if (not explicit and "effective_date" not in excluded and summary and not narrow and not no_summary
             and re.search(r"개정|\brevision\b", request["text"].strip().splitlines()[0], re.I)):
         required.add("effective_date")
-    clauses = [(clause, roles_in(clause)) for clause in fact_clauses(candidate or "")]
     evidence, unverified = [], []
     source_facts = {}
+    source_denials = {}
     source_locations = {}
     heading_roles = set()
     for line_number, line in enumerate(request["text"].splitlines(), 1):
-        if line.lstrip().startswith("#"):
+        heading = line.lstrip().startswith("#")
+        if heading:
             heading_roles = roles_in(line)
         elif not line.strip():
             continue
         line_roles = roles_in(line) or heading_roles
+        location = {"line": line_number, "quote": line}
         for role in sorted(line_roles):
-            source_locations.setdefault(role, {"line": line_number, "quote": line})
-            pattern, _ = ROLES[role]
-            expected = set()
-            for clause in fact_clauses(line):
-                clause_roles = roles_in(clause) or heading_roles
-                if {r for r in clause_roles if ROLES[r][0] is pattern} == {role}:
-                    expected.update(values(pattern, clause))
-            if expected:
-                source_facts.setdefault(role, []).append(
-                    {"role": role, "line": line_number, "quote": line, "values": sorted(expected)})
-        if not line.lstrip().startswith("#"):
+            if role not in source_locations or source_locations[role]["quote"].lstrip().startswith("#"):
+                source_locations[role] = location
+        line_facts = {}
+        for role, polarity, found in role_claims(line, heading_roles):
+            if polarity == "affirmed":
+                line_facts.setdefault(role, set()).update(found)
+            elif polarity == "denied":
+                source_denials.setdefault(role, set()).update(found)
+        for role, expected in sorted(line_facts.items()):
+            source_facts.setdefault(role, []).append({"role": role, **location, "values": sorted(expected)})
+        if not heading:
             heading_roles = set()
     if "fee" in explicit:
         specific = (source_facts.keys() & FEE_ROLES) - excluded
@@ -189,28 +226,29 @@ def required_evidence(request, candidate):
                 required.remove("fee")
             explicit.update(specific)
             required.update(specific)
+    claims = {}
+    for role, polarity, found in role_claims(candidate or ""):
+        claims.setdefault(role, []).append((polarity, found))
     for role, entries in source_facts.items():
-        pattern, _ = ROLES[role]
-        observed = []
-        for clause, clause_roles in clauses:
-            if role in clause_roles and values(pattern, clause):
-                denied = (re.search(r"\b(?:not|never)\b|아니|아닙|않", clause, re.I)
-                          if pattern is DATE else DENIED_WON.search(clause))
-                if {r for r in clause_roles if ROLES[r][0] is pattern} == {role} and not denied:
-                    observed.append(sorted(values(pattern, clause)))
-                else:
-                    observed.append([])
-        if any(not value or not any(set(value) <= set(entry["values"]) for entry in entries)
-               for value in observed):
+        observed = [found for polarity, found in claims.get(role, []) if polarity == "affirmed"]
+        denied = source_denials.get(role, set())
+        if (any(polarity == "ambiguous" or (polarity == "denied" and not found <= denied)
+                for polarity, found in claims.get(role, []))
+                or any(value & denied or not any(value <= set(entry["values"]) for entry in entries)
+                       for value in observed)):
             unverified.extend({**entry, "reason": "conflicting_candidate_value"} for entry in entries)
         else:
             for entry in entries:
-                if entry["values"] in observed:
+                if set(entry["values"]) in observed:
                     evidence.append(entry)
                 elif role in required:
                     unverified.append(entry)
+    source_required = explicit | (required & source_locations.keys())
+    unsupported_claims = {role for role in (claims.keys() & source_locations.keys())
+                          if any(polarity != "denied" or not found <= source_denials.get(role, set())
+                                 for polarity, found in claims[role])}
     unverified.extend({"role": role, **source_locations.get(role, {}), "reason": "source_value_unverified"}
-                      for role in sorted(explicit - source_facts.keys()))
+                      for role in sorted((source_required | unsupported_claims) - source_facts.keys()))
     return evidence, unverified
 
 

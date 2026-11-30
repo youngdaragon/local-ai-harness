@@ -42,6 +42,22 @@ class XLSXWorkloadCLI(unittest.TestCase):
             self.assertEqual(self.run_cli(root, *args, path.name), csv_result)
             self.assertEqual(path.read_bytes(), original)
 
+    def test_monthly_report_uses_native_excel_dates_and_iso_strings(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            workbook = Workbook()
+            for row in [("date", "won"), (date(2026, 10, 31), 1000), ("2026-11-01", 9000)]:
+                workbook.active.append(row)
+            path = root / "amounts.xlsx"
+            workbook.save(path)
+            args = ("report", "--input", path.name, "--reason", "approved", "--period")
+            self.assertIn("Total (KRW): 1000\n", self.run_cli(root, *args, "2026-10")["result"])
+            self.assertIn("Total (KRW): 9000\n", self.run_cli(root, *args, "2026-11")["result"])
+            self.assertIn("Total (KRW): 10000\n", self.run_cli(root, *args, "All payments")["result"])
+            workbook.active.append(("2026-04-31", 1))
+            workbook.save(path)
+            self.assertEqual(self.run_cli(root, *args, "2026-11", code=1)["error"], "invalid_report_date")
+
     def test_reconcile_reads_two_named_sheets_and_mixed_inputs(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

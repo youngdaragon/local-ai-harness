@@ -1,4 +1,5 @@
 """Read workbook tables as string rows for the existing workload rules."""
+from datetime import date, datetime, time
 from io import BytesIO
 from xml.etree.ElementTree import iterparse
 from zipfile import BadZipFile, ZipFile
@@ -89,6 +90,11 @@ def worksheet_rows(sheet, columns, optional):
                 value = ""
             if label == "won" and type(value) is int and abs(value) < 10**15:
                 value = str(value)
+            if label == "date" and isinstance(value, date):
+                if isinstance(value, datetime) and value.time() == time():
+                    value = value.date()
+                if type(value) is date:
+                    value = value.isoformat()
             if not isinstance(value, str):
                 raise InputError(f"invalid_xlsx_cell:{cell.coordinate}")
             record[label] = value

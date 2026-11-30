@@ -221,13 +221,16 @@ def ask_free(config, packet, decision, lines):
     start = monotonic()
     import gateway
     try:
-        with TemporaryDirectory() as directory, gateway.call(config["provider"], "review log outcome"):
+        with TemporaryDirectory() as directory, gateway.call(
+                config["provider"], "review log outcome", timeout=FREE_TIMEOUT) as deadline:
             exit_reason, data = run_bounded(
-                config["argv"], json.dumps(packet).encode(), FREE_TIMEOUT, FREE_OUTPUT_BYTES,
-                cwd=directory, env=adapter_env(),
+                config["argv"], json.dumps(packet).encode(), deadline - monotonic(), FREE_OUTPUT_BYTES,
+                cwd=directory, env={**adapter_env(), "HARNESS_ADAPTER_DEADLINE": str(deadline)}, kill_tree=True,
             )
     except gateway.UpstreamFailure as error:
         return stage(str(error), elapsed(start)) | {"provider": config["provider"]}, False
+    except OSError:
+        return stage("review_io_failure", elapsed(start)) | {"provider": config["provider"]}, False
     metrics = stage(exit_reason, elapsed(start), int(exit_reason != "launch_failure"))
     metrics["provider"] = config["provider"]
     if exit_reason != "0":

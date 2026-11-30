@@ -3,16 +3,19 @@ from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
+import sys
 from time import monotonic
 from uuid import uuid4
 
 import route_laya
-from transports import UpstreamFailure
+from transports import UpstreamFailure, run_bounded, strict_json
+
+LAYA_TIMEOUT = 35
 
 
 @contextmanager
-def call(model, role, *, fixed_local=False):
-    """Use fixed_local only after the Ollama transport has validated the request."""
+def call(model, role, *, policy=None, timeout=None):
+    """Trace a validated backend or prepare a bounded, caller-supplied adapter."""
     directory = Path(os.environ.get("HARNESS_GATEWAY_TRACES", Path(__file__).resolve().parent / ".runs" / "gateway"))
     started = monotonic()
     trace = directory / (uuid4().hex + ".jsonl")
@@ -27,15 +30,25 @@ def call(model, role, *, fixed_local=False):
         except OSError as error:
             raise UpstreamFailure("gateway_trace_unavailable") from error
 
-    event("route_start", routing="fixed_local" if fixed_local else "laya")
-    if fixed_local:
-        event("backend_start", decision=None, policy="fixed_local")
-    else:
+    event("route_start", routing=policy or "laya")
+    decision = None
+    stage = "backend" if timeout is None else "adapter"
+    deadline = started + timeout if timeout is not None else None
+    if policy is None:
+        candidates = {model: f"Perform the requested {role} with the evaluated worker."}
+        packet = {"task": role, "criteria": "Perform the requested model inference.", "candidates": candidates}
+        route_timeout = LAYA_TIMEOUT if deadline is None else min(LAYA_TIMEOUT, deadline - monotonic())
+        code, output = run_bounded([sys.executable, str(Path(route_laya.__file__))], json.dumps(packet).encode(),
+                                   route_timeout, 4096)
+        if code != "0":
+            failure = "laya_timeout" if code == "timeout" else "laya_unavailable"
+            event("route_failure", error=failure)
+            raise UpstreamFailure(failure)
         try:
-            candidates = {model: f"Perform the requested {role} with the evaluated worker."}
-            decision = route_laya.predict({"task": role, "criteria": "Perform the requested model inference.",
-                                           "candidates": candidates})
-        except Exception as error:
+            decision = strict_json(output)
+            if not isinstance(decision, dict):
+                raise ValueError("invalid route")
+        except (ValueError, RecursionError) as error:
             event("route_failure", error=type(error).__name__)
             raise UpstreamFailure("laya_unavailable") from error
         confidence = decision.get("confidence")
@@ -44,12 +57,16 @@ def call(model, role, *, fixed_local=False):
             event("route_hold", decision=decision)
             raise UpstreamFailure("laya_hold")
         _, route = route_laya.resolve_worker(candidates, "0", decision, round((monotonic() - started) * 1000))
-        event("backend_start", decision=decision, policy=route["reason"])
+        policy = route["reason"]
+        if deadline is not None and monotonic() >= deadline:
+            event("route_failure", error="laya_timeout")
+            raise UpstreamFailure("laya_timeout")
+    event(stage + "_start", decision=decision, policy=policy)
     try:
-        yield
+        yield deadline
     except BaseException as error:
         with suppress(UpstreamFailure):
-            event("backend_failure", error=type(error).__name__)
+            event(stage + "_failure", error=type(error).__name__)
         raise
     else:
-        event("backend_return")
+        event(stage + "_return")

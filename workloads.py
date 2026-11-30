@@ -1,6 +1,8 @@
 """File-oriented local workflows. Paths and matching rules come from the caller."""
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -82,6 +84,8 @@ def choose(role, source, options, metrics):
 def payment_order(row, order_ids):
     key = row["id"].strip()
     if key:
+        if key not in order_ids:
+            raise Hold("unknown_order_id")
         return key, "id", key
     memo = row.get("memo", "")
     explicit = memo.strip()
@@ -131,13 +135,14 @@ def reconcile(args, metrics):
         order_ids = set(balances)
         note = args.note
         for row in rows(args.payments, ("id", "won"), getattr(args, "payments_sheet", None), optional=("memo",)):
+            won = amount(row)
             key, _, memo = payment_order(row, order_ids)
             if key is None:
                 if not note:
                     raise Hold("unassigned_payment")
                 key, _, _ = corrected_order(memo, order_ids, note, metrics)
                 note = None
-            balances[key] = balances.get(key, 0) + amount(row)
+            balances[key] += won
         return {key: value for key, value in balances.items() if value}
 
     return reconciliation_details(args, metrics)
@@ -181,15 +186,13 @@ def reconciliation_details(args, metrics):
                     raise Hold("unassigned_payment")
                 correction_used = True
                 key, field, basis = corrected_order(basis, order_ids, args.note, metrics)
-            if key not in order_ids:
-                raise Hold("unknown_order_id")
         except (Hold, ValueError, OSError, InputError) as error:
             report["unassigned"].append({**evidence, "id": row["id"], "memo": row.get("memo", ""),
                                          "reason": str(error)})
             if not isinstance(error, Hold):
                 report["errors"].append({"role": "note", "payment_record": number, "error": str(error)})
             continue
-        balances[key] = balances.get(key, 0) + row["amount"]
+        balances[key] += row["amount"]
         report["payments"].setdefault(key, []).append({**evidence, "field": field, "basis": basis})
     differences = {key: n for key, n in balances.items() if n}
     assigned = [row for group in report["payments"].values() for row in group]
@@ -322,14 +325,23 @@ def search(args, metrics):
 
 def impact(args, metrics):
     old = strict_json(read(args.config))
-    for component in args.key.split("."):
-        if not isinstance(old, dict) or component not in old:
-            raise Hold("unknown_key")
-        old = old[component]
+    components = args.key.split(".")
+    literal_key = isinstance(old, dict) and args.key in old
+    if literal_key:
+        old = old[args.key]
+    else:
+        for component in components:
+            if not isinstance(old, dict) or component not in old:
+                raise Hold("unknown_key")
+            old = old[component]
     new = strict_json(args.new)
     if type(old) is not type(new):
         raise InputError("invalid_type")
-    hits = matches(args.root, args.key, args.glob, exclude=args.config)
+    dotted = re.compile(r"(?<![\w.])" + re.escape(args.key) + r"(?!\w|\.[\w.])")
+    hits = {key: line for key, line in matches(args.root, args.key, args.glob, exclude=args.config).items()
+            if dotted.search(line)}
+    if len(components) > 1 and not literal_key:
+        hits.update(python_references(args, components))
     if not hits:
         candidates = {}
         for term in args.related:
@@ -343,6 +355,40 @@ def impact(args, metrics):
             raise Hold("unsupported_reference")
         hits = {key: candidates[key]}
     return {"old": old, "new": new, "references": hits}
+
+
+def python_references(args, components):
+    candidates = matches(args.root, components[-1], args.glob, exclude=args.config)
+    paths = {Path(hit.rsplit(":", 1)[0]) for hit in candidates}
+    references = {}
+    for path in sorted(p for p in paths if p.suffix == ".py"):
+        try:
+            source = read(args.root / path)
+            tree = ast.parse(source)
+        except (SyntaxError, UnicodeError, RecursionError, InputError):
+            continue
+        lines = source.splitlines()
+        for node in ast.walk(tree):
+            keys, item = [], node
+            if isinstance(node, ast.Attribute):
+                while isinstance(item, ast.Attribute):
+                    keys.append(item.attr)
+                    item = item.value
+            elif isinstance(node, ast.Subscript):
+                while (isinstance(item, ast.Subscript) and isinstance(item.slice, ast.Constant)
+                       and isinstance(item.slice.value, str)):
+                    keys.append(item.slice.value)
+                    item = item.value
+            if keys[::-1] == components and not isinstance(item, ast.Subscript):
+                references[f"{path.as_posix()}:{node.lineno}"] = lines[node.lineno - 1].strip()
+    return references
+
+
+REQUEST_CLAUSE = re.compile(r"[\n;!?—–]|[.,](?=\s|$)|\s+\b(?:but|however|instead)\b\s*|"
+                            r"(?<=말고)\s*|(?<=마시고)\s*|(?<=아니고)\s*|(?<=아니라)\s*|(?<=아닌)\s*|"
+                            r"(?<=않고)\s*|(?<=없고)\s*|(?<=없이)\s*|(?<=대신)\s*", re.I)
+NEGATED_REQUEST = re.compile(r"\b(?:no|never|don['’]t|doesn['’]t|not(?!\s+only\b))\b|"
+                             r"말고|하지\s*마|아니|아닙|아닌|아님|않|필요\s*(?:가\s*)?없|불필요|제외", re.I)
 
 
 def supports(quote, terms):
@@ -362,24 +408,63 @@ def assign(args, metrics):
             team.strip() and isinstance(terms, list) and terms and
             all(isinstance(t, str) and t.strip() for t in terms) for team, terms in rules.items()):
         raise InputError("invalid_assignment_rules")
-    direct = [team for team, terms in rules.items()
-              if any(t.casefold() in args.text.casefold() for t in terms)]
-    if direct:
-        return direct
     if not args.text.strip():
         raise Hold("empty_request")
+    contrast = None
+    if "대신" in args.text or "없이" in args.text:
+        terms = "|".join(re.escape(term.strip()) for team_terms in rules.values() for term in team_terms)
+        contrast = re.compile(rf"(?<!\w)(?:{terms})\s*(?:(?:요청|건)\s*)?"
+                              r"(?:은|는|을|를|이|가)?\s*(?:대신|없이)(?![가-힣])", re.I)
+    split = NEGATED_REQUEST.search(args.text) or (contrast and contrast.search(args.text))
+    clauses = ([clause.strip() for clause in REQUEST_CLAUSE.split(args.text) if clause.strip()]
+               if split else [args.text])
+    positive = [clause for clause in clauses
+                if not NEGATED_REQUEST.search(clause) and not (contrast and contrast.search(clause))]
+    direct = [team for team, terms in rules.items()
+              if any(t.casefold() in clause.casefold() for t in terms for clause in positive)]
+    if direct:
+        return direct
+    ruled_out = {team for team, terms in rules.items()
+                 if any(t.casefold() in clause.casefold() for t in terms
+                        for clause in clauses if clause not in positive)}
+    possible = [team for team in rules if team not in ruled_out]
+    if not positive or not possible:
+        raise Hold("unsupported_assignment")
+    # Preserve the full original wording on the usual fallback path.
+    source = args.text if positive == clauses else "\n".join(positive)
     team, quote = choose("assign request using rules " + json.dumps(rules, ensure_ascii=False),
-                         args.text, list(rules), metrics)
-    if not supports(quote, rules[team]):
+                         source, possible, metrics)
+    if quote not in args.text or not supports(quote, rules[team]):
         raise Hold("unsupported_assignment")
     metrics["evidence"] = quote
     return [team]
 
 
 def report(args, metrics):
-    amounts = [amount(row) for row in rows(args.input, ("won",), getattr(args, "sheet", None))]
-    if not args.period.strip():
+    period = args.period.strip()
+    if not period:
         raise InputError("empty_period")
+    monthly = re.fullmatch(r"[0-9]{4}-[0-9]{2}", period) is not None
+    if monthly:
+        try:
+            month = date.fromisoformat(period + "-01")
+        except ValueError as error:
+            raise InputError("invalid_period") from error
+    records = rows(args.input, ("won",), getattr(args, "sheet", None), optional=("date",) if monthly else ())
+    amounts = []
+    for row in records:
+        won = amount(row)
+        if monthly and "date" in row:
+            value = row["date"].strip()
+            try:
+                if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                    raise ValueError("expected YYYY-MM-DD")
+                day = date.fromisoformat(value)
+            except ValueError as error:
+                raise InputError("invalid_report_date") from error
+            if day.replace(day=1) != month:
+                continue
+        amounts.append(won)
     reason = args.reason.strip() if args.reason else None
     if not reason and args.note and args.reason_code:
         definitions = {}
@@ -396,6 +481,12 @@ def report(args, metrics):
     if not reason:
         raise Hold("missing_reason")
     return f"# {args.period}\n\nCount: {len(amounts)}\nTotal (KRW): {sum(amounts)}\nReason: {reason}\n"
+
+
+UNCONFIRMED_MINUTES = re.compile(
+    r"\b(?:not|never|no decision|could|might|may\s+[a-z]+|tentative(?:ly)?|proposed|pending|"
+    r"postponed|deferred|on hold|undecided|unconfirmed|tbd|to be (?:decided|confirmed))\b|"
+    r"미정|미확정|보류|유보|연기|않|아니|아닙|아님|없음|없습니다|검토\s*중|확정\s*예정", re.I)
 
 
 def minutes(args, metrics):
@@ -429,19 +520,31 @@ def minutes(args, metrics):
                          transcript, re.I)
     fields = ("decision", "owner", "action", "deadline")
     if match:
+        decision, owner, action, deadline = match.groups()
+        # An explicit negative directive can itself be a confirmed decision.
+        decision = re.sub(r"^do not\s+", "", decision, flags=re.I)
+        # In a check or confirmation, a negative condition can be the action's object.
+        action = re.sub(r"^((?:ensure|verify|confirm|check)\s+.+?\b(?:does|do|did))\s+not\b", r"\1", action, flags=re.I)
+        if any(UNCONFIRMED_MINUTES.search(value) for value in (decision, owner, action, deadline)):
+            raise Hold("unconfirmed_minutes")
         return {"transcript": transcript, **dict(zip(fields, match.groups()))}
     if len(transcript.encode()) > 1900:
         raise Hold("evidence_limit")
-    prompt = ("Extract the confirmed decision, owner, action and deadline. Return a JSON object with these four "
-              "keys and exact excerpts as values. Use null if anything is uncertain or unassigned.\n" + transcript)
-    raw, failure, _ = generate(11434, "qwen3.5:4b", "generate", {"prompt": prompt, "format": "json"},
+    prompt = ("Extract the confirmed meeting outcome. Use exact excerpts as values for decision, owner, action "
+              "and deadline. Use null for uncertain or unassigned fields.\n" + transcript)
+    schema = {"type": "object", "required": list(fields), "additionalProperties": False,
+              "properties": {field: {"type": ["string", "null"]} for field in fields}}
+    raw, failure, _ = generate(11434, "qwen3.5:4b", "generate", {"prompt": prompt, "format": schema},
                                256, 2048, metrics=metrics, role="extract meeting minutes")
     if failure:
         raise Hold(failure)
     try:
         obj = strict_json(raw)
+        confirmed = [clause for clause in re.split(r"\n|(?<=[.!?;])\s+", transcript)
+                     if not UNCONFIRMED_MINUTES.search(clause)]
         if isinstance(obj, dict) and set(obj) == set(fields) and all(
-                isinstance(v, str) and v.strip() and v in transcript for v in obj.values()):
+                isinstance(v, str) and v.strip() and not UNCONFIRMED_MINUTES.search(v)
+                and any(v in clause for clause in confirmed) for v in obj.values()):
             return {"transcript": transcript, **obj}
     except ValueError:
         pass
@@ -486,7 +589,7 @@ def add_commands(commands):
     form = command(report)
     form.add_argument("--input", required=True, type=Path)
     form.add_argument("--sheet", help="worksheet name for XLSX input")
-    form.add_argument("--period", required=True)
+    form.add_argument("--period", required=True, help="YYYY-MM to filter a date column, or a whole-table title")
     form.add_argument("--reason")
     form.add_argument("--note", type=Path)
     form.add_argument("--reason-code", action="append")

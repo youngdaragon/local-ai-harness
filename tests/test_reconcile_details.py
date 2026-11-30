@@ -88,7 +88,7 @@ class ReconcileDetails(unittest.TestCase):
             self.assertEqual([row["won"] for row in report["unassigned"]], [1, 2])
             self.assertEqual(report["differences"], {"A": -7, "B": -10})
 
-    def test_chat_command_reports_payment_only_id_and_plain_cli_keeps_surplus(self):
+    def test_both_commands_hold_unknown_order_id_and_details_account_for_surplus(self):
         import subprocess
         import sys
         with TemporaryDirectory() as tmp:
@@ -102,8 +102,9 @@ class ReconcileDetails(unittest.TestCase):
             report = json.loads(detailed.stdout)["result"]
             self.assertEqual(report["unassigned"][0]["reason"], "unknown_order_id")
             self.assertEqual(report["totals"], {"ordered": 20, "received": 7, "assigned": 0, "unassigned": 7})
-            plain = subprocess.run(command, cwd=root, capture_output=True, text=True, check=True)
-            self.assertEqual(json.loads(plain.stdout)["result"], {"A": -20, "X": 7})
+            plain = subprocess.run(command, cwd=root, capture_output=True, text=True)
+            self.assertEqual(plain.returncode, 2, plain.stderr)
+            self.assertEqual(json.loads(plain.stdout), {"hold": "unknown_order_id", "model_calls": 0})
 
     def test_correction_quotes_note_and_missing_note_reported_once(self):
         with TemporaryDirectory() as tmp:

@@ -19,6 +19,7 @@ WORKERS = {
     "gemma3:1b": "v1 nested JSONL verification 7/8; cuteclaw raw log exact match 0/12; 806 MB",
 }
 OLLAMA_PORT = 11434
+REVIEW_TIMEOUT = 50
 CRITERIA = (
     "Use only request_end records whose request ID matches exactly. Return the status "
     "(OK, explicit failure code, or UNKNOWN for missing, redacted or conflicting results), "
@@ -147,9 +148,10 @@ def document_receipt(job):
             "evidence": evidence, "unverified": unverified}
 
 
-def invoke(command, packet, timeout, limit, cwd=None, env=None):
+def invoke(command, packet, timeout, limit, cwd=None, env=None, *, kill_tree=False):
     start = monotonic()
-    code, output = run_bounded(command, json.dumps(packet).encode(), timeout, limit, cwd=cwd, env=env)
+    code, output = run_bounded(command, json.dumps(packet).encode(), timeout, limit, cwd=cwd, env=env,
+                               kill_tree=kill_tree)
     try:
         value = strict_json(output)
     except (ValueError, RecursionError):
@@ -191,10 +193,15 @@ def review(config, packet):
     import gateway
     start = monotonic()
     try:
-        with TemporaryDirectory() as isolated, gateway.call(config["provider"], "review dispatch result"):
-            code, answer, _ = invoke(config["argv"], packet, 50, 8192, cwd=isolated, env=adapter_env())
+        with TemporaryDirectory() as isolated, gateway.call(
+                config["provider"], "review dispatch result", timeout=REVIEW_TIMEOUT) as deadline:
+            env = {**adapter_env(), "HARNESS_ADAPTER_DEADLINE": str(deadline)}
+            code, answer, _ = invoke(config["argv"], packet, deadline - monotonic(), 8192, cwd=isolated, env=env,
+                                     kill_tree=True)
     except gateway.UpstreamFailure as error:
         code, answer = str(error), {}
+    except OSError:
+        code, answer = "review_io_failure", {}
     ms = round((monotonic() - start) * 1000)
     outcome = answer.get("outcome")
     reason = answer.get("reason")
@@ -213,7 +220,7 @@ def review(config, packet):
 
 def run_job(path, job, reviewers, resume, retry, use_jev):
     if job["status"] == "approved" or job["reason"] in (
-            "interrupted_review", "revision_limit", "unchanged_artifact"):
+            "interrupted_review", "revision_limit", "unchanged_artifact", "log_rules_final"):
         return
     if job["status"] == "awaiting_approval" and not resume:
         return
@@ -341,6 +348,10 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
             if entry["outcome"] in ("revise", "approved"):
                 job["revision"] = (entry["reason"] if entry["outcome"] == "revise" else
                                    "CLI artifact failed the local evidence check")
+                if not task and locally_valid:
+                    job.update(status="awaiting_approval", reason="log_rules_final")
+                    write_job(path, job)
+                    return
                 if worker.get("unverified"):
                     job["revision"] += "\nMissing required source facts: " + json.dumps(
                         worker["unverified"], ensure_ascii=False)

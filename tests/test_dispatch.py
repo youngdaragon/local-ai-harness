@@ -140,19 +140,18 @@ class Dispatch(unittest.TestCase):
         ]))
         return ("--reviewers", str(path))
 
-    def test_quota_then_revision_reassigns_once_and_previous_artifact_is_retained(self):
+    def test_rules_finalized_log_reports_revision_cannot_change_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             args = self.log_args(directory)
             reviewers = self.reviewers(directory, ("grok", "quota"), ("opencode", "revise"),
                                        ("copilot", "approved"))
             code, job = self.dispatch(directory, *args, *reviewers)
             self.assertEqual(code, 2)
-            self.assertEqual(job["reason"], "unchanged_artifact")
+            self.assertEqual(job["reason"], "log_rules_final")
             self.assertEqual([entry["outcome"] for entry in job["reviews"]],
                              ["quota", "revise"])
-            self.assertEqual(len(job["worker_history"]), 2)
-            self.assertEqual(job["routing"][1]["revision"], "check evidence again")
-            self.assertEqual(len(set(job["workers"])), 2)
+            self.assertEqual(len(job["worker_history"]), 1)
+            self.assertEqual(job["revision"], "check evidence again")
             self.assertEqual(self.dispatch(directory, "--resume", *reviewers), (code, job))
 
     def test_pending_job_can_resume_with_another_provider_without_repeating_worker(self):

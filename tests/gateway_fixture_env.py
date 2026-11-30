@@ -1,4 +1,4 @@
-"""Install the router double only around tests of synthetic downstream services."""
+"""Point test subprocesses at the synthetic Laya module and isolated traces."""
 import os
 from pathlib import Path
 import tempfile
@@ -14,8 +14,3 @@ def setUpModule():
                                   "HARNESS_GATEWAY_TRACES": trace.name})
     env.start()
     unittest.addModuleCleanup(env.stop)
-    # The subprocess loads the fixture itself. Keep the parent interpreter isolated.
-    router = patch("route_laya.predict", side_effect=lambda p: {
-        "selected": next(iter(p["candidates"])), "confidence": 0.95})
-    router.start()
-    unittest.addModuleCleanup(router.stop)

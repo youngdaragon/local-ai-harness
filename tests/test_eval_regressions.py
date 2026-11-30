@@ -1,0 +1,319 @@
+import json
+from contextlib import chdir, redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unittest
+from unittest.mock import patch
+
+import document_task
+import dispatch
+import harness
+import review_opencode
+import workloads
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class WorkloadRegressions(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def write(self, name, text):
+        (self.root / name).write_text(text, encoding="utf-8")
+
+    def cli(self, *args):
+        process = subprocess.run([sys.executable, str(ROOT / "harness.py"), *args], cwd=self.root,
+                                 capture_output=True, text=True, timeout=12)
+        return process.returncode, json.loads(process.stdout)
+
+    def test_month_report_filters_and_validates_dates(self):
+        self.write("data.csv", "date,won\n2026-10-31,1000\n2026-11-01,9000\n")
+        command = ("report", "--input", "data.csv", "--reason", "approved", "--period")
+        for period, count, total in (("2026-10", 1, 1000), ("2026-11", 1, 9000),
+                                     ("2026-12", 0, 0), ("Quarter title", 2, 10000)):
+            with self.subTest(period=period):
+                code, value = self.cli(*command, period)
+                self.assertEqual(code, 0)
+                self.assertIn(f"Count: {count}\nTotal (KRW): {total}\n", value["result"])
+        self.assertEqual(self.cli(*command, "2026-13")[0], 1)
+        self.write("data.csv", "date,won\n2026-10-31,1000\n2026-02-29,9000\n")
+        self.assertEqual(self.cli(*command, "2026-10")[0], 1)
+        self.write("data.csv", "won\n9000\n")
+        self.assertIn("Count: 1\nTotal (KRW): 9000\n", self.cli(*command, "2026-11")[1]["result"])
+
+    def test_unknown_explicit_payment_id_holds_and_details_keep_other_evidence(self):
+        self.write("orders.csv", "id,won\nN,120\n")
+        self.write("paid.csv", "id,won,memo\nN,118,\nM,40,order N\n")
+        args = ("reconcile", "--orders", "orders.csv", "--payments", "paid.csv")
+        self.assertEqual(self.cli(*args), (2, {"hold": "unknown_order_id", "model_calls": 0}))
+        code, detailed = self.cli(*args, "--details")
+        self.assertEqual(code, 2)
+        report = detailed["result"]
+        self.assertEqual(report["differences"], {"N": -2})
+        self.assertEqual(report["unassigned"][0]["reason"], "unknown_order_id")
+        self.assertEqual(report["totals"], {"ordered": 120, "received": 158, "assigned": 118, "unassigned": 40})
+
+    def test_impact_finds_dotted_and_nested_indexing_and_holds_without_hits(self):
+        self.write("settings.json", '{"cache":{"ttl":20},"other":{"ttl":30}}')
+        self.write("use.py", 'ttl = cfg["cache"]["ttl"]\nother = cfg["other"]["ttl"]\n'
+                   'flat = cfg["cache.ttl"]\n# cfg["cache"]["ttl"]\nfrom_attr = settings.cache.ttl\n')
+        self.write("guide.md", "cache.ttl sets the default\nother.cache.ttl is independent\n")
+        command = ("impact", "--root", ".", "--config", "settings.json", "--new", "45", "--key")
+        code, value = self.cli(*command, "cache.ttl")
+        self.assertEqual(code, 0)
+        self.assertEqual(set(value["result"]["references"]), {"use.py:1", "use.py:3", "use.py:5", "guide.md:1"})
+        self.write("settings.json", '{"cache.ttl":30,"cache":{"ttl":20}}')
+        _, value = self.cli(*command, "cache.ttl")
+        self.assertEqual(value["result"]["old"], 30)
+        self.assertEqual(set(value["result"]["references"]), {"use.py:3", "guide.md:1"})
+        self.assertEqual(self.cli(*command, "cache.missing")[1]["hold"], "unknown_key")
+        self.write("use.py", 'ttl = cfg[group]["ttl"]\n')
+        self.write("guide.md", "no static reference\n")
+        self.assertEqual(self.cli(*command, "cache.ttl")[1]["hold"], "no_references")
+
+    def test_assign_uses_only_positive_clauses(self):
+        self.write("rules.json", '{"billing":["환불","refund"],"buy":["발주","purchase order"]}')
+        command = ("assign", "--rules", "rules.json", "--text")
+        for text in ("환불은 필요 없습니다", "No refund needed"):
+            self.assertEqual(self.cli(*command, text), (2, {"hold": "unsupported_assignment", "model_calls": 0}))
+        for text in ("환불 말고 발주 부탁합니다", "No refund needed but please open a purchase order",
+                     "환불 요청이 아닙니다. 발주해 주세요.", "환불은 하지 마시고 발주해 주세요",
+                     "환불 대신 발주해 주세요", "환불  대신 발주해 주세요", "환불대신 발주해 주세요",
+                     "환불은 대신 발주해 주세요", "환불 요청 대신 발주해 주세요", "환불 건 없이 발주해 주세요",
+                     "환불없이 발주해 주세요", "발주를 차질 없이 진행해 주세요", "발주를 고객 대신 진행해 주세요"):
+            self.assertEqual(self.cli(*command, text), (0, {"result": ["buy"], "model_calls": 0}))
+
+    def test_minutes_holds_denials_and_deferrals_on_structured_path(self):
+        for text in ("Decision: do not ship. Action: Pat will not notify by Tuesday.",
+                     "Decision: launch postponed. Action: Pat will notify by Tuesday.",
+                     "Decision: ship. Action: Pat will notify by TBD.",
+                     "Decision: 출시는 유보합니다. Action: Pat will notify by Tuesday."):
+            self.write("meeting.txt", text)
+            self.assertEqual(self.cli("minutes", "--transcript", "meeting.txt"),
+                             (2, {"hold": "unconfirmed_minutes", "model_calls": 0}))
+        self.write("meeting.txt", "Decision: ship. Action: Lee will ensure it does not break by Tuesday.")
+        self.assertEqual(self.cli("minutes", "--transcript", "meeting.txt")[0], 0)
+
+    def test_minutes_rejects_excerpts_from_unconfirmed_statements(self):
+        from types import SimpleNamespace
+        self.write("meeting.txt", "Launch has not been approved. Pat will not notify by Tuesday.")
+        response = json.dumps({"decision": "Launch", "owner": "Pat", "action": "notify", "deadline": "Tuesday"})
+        args = SimpleNamespace(transcript=self.root / "meeting.txt", transcribe_only=False)
+        with patch.object(workloads, "generate", return_value=(response, None, 0)):
+            with self.assertRaisesRegex(workloads.Hold, "unconfirmed_minutes"):
+                workloads.minutes(args, {})
+
+    def test_minutes_preserves_punctuation_in_confirmed_excerpts(self):
+        from types import SimpleNamespace
+        self.write("meeting.txt", "The team approved the launch. Pat will notify the vendor by Tuesday.")
+        answer = {"decision": "The team approved the launch.", "owner": "Pat",
+                  "action": "notify the vendor", "deadline": "Tuesday."}
+        args = SimpleNamespace(transcript=self.root / "meeting.txt", transcribe_only=False)
+        with patch.object(workloads, "generate", return_value=(json.dumps(answer), None, 0)):
+            result = workloads.minutes(args, {})
+        self.assertEqual({key: result[key] for key in answer}, answer)
+
+
+class DocumentRegressions(unittest.TestCase):
+    def test_negative_source_evidence_does_not_ground_positive_claim(self):
+        for source, rejected, confirmed in (
+            ("보증금은 10만원이 아니라 8만원입니다.", "보증금은 10만원입니다.", "보증금은 8만원입니다."),
+            ("보증금은 10만원이 아니며 8만원입니다.", "보증금은 10만원입니다.", "보증금은 8만원입니다."),
+            ("Deposit is not KRW 100,000 but KRW 80,000.", "Deposit: KRW 100,000.", "Deposit: KRW 80,000."),
+            ("Deposit is not KRW 100,000. It is KRW 80,000.", "Deposit: KRW 100,000.", "Deposit: KRW 80,000."),
+            ("Effective date is not November 1, 2026 but November 2, 2026.",
+             "Effective date: 2026-11-01.", "Effective date: 2026-11-02."),
+        ):
+            role = "effective date" if source.startswith("Effective") else "deposit"
+            request = {"text": source, "instruction": f"Include the {role}."}
+            with self.subTest(source=source):
+                evidence, missing = document_task.required_evidence(request, rejected)
+                self.assertEqual(evidence, [])
+                self.assertTrue(missing)
+                evidence, missing = document_task.required_evidence(request, confirmed)
+                self.assertEqual(missing, [])
+                self.assertEqual(evidence[0]["quote"], source)
+
+    def test_negative_amount_and_unconfirmed_date_cannot_support_approval(self):
+        for source in ("보증금은 10만원이 아님", "보증금 10만원은 아니다"):
+            request = {"text": source, "instruction": "보증금을 포함하세요."}
+            self.assertTrue(document_task.required_evidence(request, "보증금은 10만원입니다.")[1])
+        request = {"text": "시행일은 2026-11-01이며 소급 적용하지 않습니다.", "instruction": "시행일을 포함하세요."}
+        self.assertEqual(document_task.required_evidence(request, "시행일은 2026-11-01입니다.")[1], [])
+        for ending in ("소급 적용은 하지 않습니다.", "기존 보증금은 환급하지 않습니다.", "변경되지 않습니다."):
+            source = {**request, "text": "시행일은 2026-11-01이며 " + ending}
+            self.assertEqual(document_task.required_evidence(source, "시행일은 2026-11-01입니다.")[1], [])
+        for ending in ("아직 확정되지 않았습니다.", "미정입니다."):
+            source = {**request, "text": "시행일은 2026-11-01이며 " + ending}
+            self.assertTrue(document_task.required_evidence(source, "시행일은 2026-11-01입니다.")[1])
+
+    def test_undetermined_default_effective_date_is_unverified(self):
+        request = {"text": "# 개정 안내\n시행일은 미정입니다.\n서식이 바뀝니다.", "instruction": "요약해 주세요."}
+        self.assertEqual(document_task.required_evidence(request, "서식이 바뀝니다.")[1], [
+            {"role": "effective_date", "line": 2, "quote": "시행일은 미정입니다.",
+             "reason": "source_value_unverified"},
+        ])
+
+
+class ReviewerRegressions(unittest.TestCase):
+    def test_unverified_nested_log_can_be_reassigned_for_normalized_verification(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "log.jsonl"
+            log.write_text('{"req":"local-only","event":"request_end","result":{"outcome":"ok"}}\n')
+            reviewers = root / "reviewers.json"
+            reviewers.write_text(json.dumps([{"provider": "opencode", "argv": [sys.executable]}]))
+            revisions, packets = [], []
+
+            def work(request, packet, model, job_directory):
+                revisions.append(packet["revision"])
+                verified = packet["revision"] is not None
+                return {"model": model, "exit": "0" if verified else "2", "artifact": {
+                    "result": harness.result("OK" if verified else None, [1]), "needs_review": not verified}}
+
+            def review(config, packet):
+                packets.append(packet)
+                return {"outcome": "approved" if len(packets) == 2 else "revise",
+                        "reason": "Verify the selected record again."}
+
+            stdout = StringIO()
+            argv = ["harness.py", "dispatch", "--log", str(log), "--format", "jsonl", "--request-id",
+                    "local-only", "--reviewers", str(reviewers), "--job", str(root / "job.json")]
+            with patch.object(sys, "argv", argv), redirect_stdout(stdout), \
+                    patch.object(dispatch, "work", side_effect=work), patch.object(dispatch, "review", side_effect=review), \
+                    patch.dict(os.environ, {"HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}):
+                self.assertEqual(harness.main(), 0)
+            self.assertEqual(revisions, [None, "Verify the selected record again."])
+            self.assertNotIn("local-only", json.dumps(packets))
+            self.assertEqual(json.loads(stdout.getvalue())["worker"]["artifact"]["result"]["evidence_lines"], [1])
+
+    def test_expired_transport_does_not_start_a_process(self):
+        from transports import run_bounded
+        with patch("transports.subprocess.Popen", side_effect=AssertionError("expired launch")) as launch:
+            self.assertEqual(run_bounded(["unused"], b"", -0.01, 128), ("timeout", b""))
+            launch.assert_not_called()
+
+    def test_timed_out_reviewer_stops_its_child_process(self):
+        from time import sleep
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            started = root / "started"
+            remaining = root / "remaining"
+            child = (f"from pathlib import Path; from time import sleep; Path({str(started)!r}).write_text(str(Path.cwd())); "
+                     f"sleep(2); Path({str(remaining)!r}).touch()")
+            adapter = root / "adapter.py"
+            adapter.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}]).wait()\n")
+            with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(root / "traces"),
+                                        "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}), \
+                    patch.object(dispatch, "REVIEW_TIMEOUT", 1.2):
+                answer = dispatch.review({"provider": "opencode", "argv": [sys.executable, str(adapter)]}, {})
+            self.assertEqual(answer["reason"], "timeout")
+            self.assertTrue(started.exists())
+            self.assertFalse(Path(started.read_text()).exists())
+            sleep(1.25)
+            self.assertFalse(remaining.exists())
+
+    def test_opencode_adapter_has_one_laya_evaluation_and_one_backend_start(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            adapter = root / "adapter.py"
+            adapter.write_text(f"""
+import json, sys
+from unittest.mock import patch
+sys.path.insert(0, {str(ROOT)!r})
+import review_opencode as adapter
+tag = {{'name': adapter.LOCAL_MODEL, 'digest': adapter.LOCAL_DIGEST}}
+reply = json.dumps({{'type': 'text', 'part': {{'text': '{{\"outcome\":\"approved\"}}'}}}}).encode()
+with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
+     patch.object(adapter, 'run_bounded', return_value=('0', reply)):
+    print(json.dumps(adapter.review('unused', json.load(sys.stdin), False)))
+""", encoding="utf-8")
+            traces = root / "traces"
+            with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(traces),
+                                        "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}):
+                outcome = dispatch.review({"provider": "opencode", "argv": [sys.executable, str(adapter)]}, {})
+            self.assertEqual(outcome["outcome"], "approved")
+            events = [json.loads(line) for path in traces.glob("*.jsonl") for line in path.read_text().splitlines()]
+            self.assertEqual(sum(e.get("routing") == "laya" for e in events), 1)
+            self.assertEqual(sum(e["event"] == "backend_start" for e in events), 1)
+
+    def test_laya_timeout_bounds_dispatch_and_releases_job_lock(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_laya = root / "laya"
+            fake_laya.mkdir()
+            (fake_laya / "laya.py").write_text("from time import sleep\nsleep(3)\n", encoding="utf-8")
+            log = root / "input.log"
+            log.write_text("req=test event=request_start\n\nreq=test event=request_end outcome=ok\n", encoding="utf-8")
+            reviewers = root / "reviewers.json"
+            adapter = ROOT / "tests/dispatch_reviewer.py"
+            reviewers.write_text(json.dumps([{"provider": "opencode",
+                                              "argv": [sys.executable, str(adapter), "approved"]}]))
+            job = root / "job.json"
+            command = ["harness.py", "dispatch", "--job", str(job), "--reviewers", str(reviewers)]
+            stdout = StringIO()
+            with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(root / "traces"),
+                                        "HARNESS_LAYA_ROOT": directory}), \
+                    patch.object(dispatch, "select_worker", return_value=(harness.MODEL, {"reason": "fixture"})), \
+                    patch.object(dispatch, "REVIEW_TIMEOUT", 0.8), \
+                    patch.object(sys, "argv", [*command, "--log", str(log), "--request-id", "test"]), \
+                    redirect_stdout(stdout):
+                start = monotonic()
+                self.assertEqual(harness.main(), 2)
+                self.assertLess(monotonic() - start, 2)
+            self.assertEqual(json.loads(stdout.getvalue())["reviews"][0]["reason"], "laya_timeout")
+            stdout = StringIO()
+            with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(root / "traces"),
+                                        "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}), \
+                    patch.object(sys, "argv", [*command, "--resume", "--retry-unavailable"]), redirect_stdout(stdout):
+                self.assertEqual(harness.main(), 0)
+            self.assertEqual(json.loads(stdout.getvalue())["reviews"][-1]["outcome"], "approved")
+
+    def test_local_opencode_tag_with_remote_metadata_is_disallowed(self):
+        tag = {"name": review_opencode.LOCAL_MODEL, "digest": review_opencode.LOCAL_DIGEST}
+        for field in ("remote_model", "remote_host"):
+            with self.subTest(field=field), TemporaryDirectory() as directory, chdir(directory), \
+                    patch.object(review_opencode, "local_json", return_value={"models": [{**tag, field: "remote"}]}), \
+                    patch.object(review_opencode, "run_bounded", return_value=("0", b"")) as backend:
+                outcome = review_opencode.review("unused", {}, False)
+                self.assertEqual(outcome["reason"], "local_model_unavailable")
+                backend.assert_not_called()
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("powershell"), "requires Windows PowerShell")
+class GpuSkillRegressions(unittest.TestCase):
+    def test_shared_runner_preserves_exit_status_and_releases_marker(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".runs").mkdir()
+            ledger = root / "harness.py"
+            ledger.write_text("import pathlib, sys\n"
+                              "assert (pathlib.Path(__file__).parent / '.runs/gpu-active.txt').is_file()\n"
+                              "assert sys.argv[1:] == ['reconcile', '--note', 'space path.txt']\n"
+                              "print('ledger result')\nsys.exit(2)\n", encoding="utf-8")
+            runner = ROOT / "skills/run-with-gpu.ps1"
+            command = f"& '{runner}' -ScriptPath '{ledger}' -TaskArgs @('reconcile', '--note', 'space path.txt'); exit $LASTEXITCODE"
+            for _ in range(2):
+                process = subprocess.run(["powershell", "-NoProfile", "-Command", command],
+                                         capture_output=True, text=True, timeout=60)
+                self.assertEqual(process.returncode, 2, process.stderr)
+                self.assertIn("ledger result", process.stdout)
+                self.assertFalse((root / ".runs/gpu-active.txt").exists())
+            marker = root / ".runs/gpu-active.txt"
+            marker.write_text("previous owner", encoding="utf-8")
+            process = subprocess.run(["powershell", "-NoProfile", "-Command", command],
+                                     capture_output=True, text=True, timeout=60)
+            self.assertEqual(process.returncode, 1, process.stderr)
+            self.assertIn("Prior GPU task needs verification", process.stderr)
+            self.assertEqual(marker.read_text(), "previous owner")
+        for name in ("local-workloads", "order-payment-reconciliation"):
+            self.assertIn("run-with-gpu.ps1", (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8"))

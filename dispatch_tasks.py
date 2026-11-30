@@ -178,8 +178,11 @@ def work(request, criteria, revision, model, port, *, codegen_metrics=None):
         content = content.strip()
         if task == "document" and not document_task.numbers_preserved(request, content):
             content, failure = None, "document_number_mismatch"
-    return {"model": model, "exit": "1" if failure else "0", "elapsed_ms": elapsed_ms,
-            "artifact": {"result": content, "needs_review": failure is not None},
+    artifact = {"result": content, "needs_review": failure is not None}
+    if task == "codegen":
+        artifact["validation"] = {"syntax": "passed" if content else "failed" if failure == "invalid_python"
+                                 else "not_checked", "functional_tests": "not_run"}
+    return {"model": model, "exit": "1" if failure else "0", "elapsed_ms": elapsed_ms, "artifact": artifact,
             "failure": failure, "question": None}
 
 

@@ -133,6 +133,10 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(job["worker_history"][0]["failure"], "invalid_python")
         self.assertEqual(job["worker"]["artifact"]["result"], artifact + "\n")
+        self.assertEqual(job["worker_history"][0]["artifact"]["validation"],
+                         {"syntax": "failed", "functional_tests": "not_run"})
+        self.assertEqual(job["worker"]["artifact"]["validation"],
+                         {"syntax": "passed", "functional_tests": "not_run"})
         self.assertEqual(len(calls), 3)
         self.assertIn("invalid_python", calls[1][1]["messages"][0]["content"])
         self.assertEqual([review["model"] for review in job["reviews"]], ["ornith-1.5:9b"])
@@ -277,6 +281,35 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual(required_evidence(narrowed, "Register by 1 March 2028.")[1], [])
         contradicted = valid + "\nThe draft was circulated on March 6, 2028."
         self.assertEqual([entry["line"] for entry in required_evidence(request, contradicted)[1]], [2])
+
+    def test_document_dispatch_revises_denied_source_amount_and_returns_corrected_evidence(self):
+        source = self.directory / "correction.md"
+        text = "Deposit is not KRW 100,000, but KRW 80,000."
+        source.write_text(text, encoding="utf-8")
+        approved = '{"outcome":"approved","reason":"Checks passed."}'
+        self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+                    ["Deposit: KRW 100,000.", approved, "Deposit: KRW 80,000.", approved])
+        code, job = self.cli("--task", "document", "--input", str(source), "--prompt", "Include the deposit.")
+        self.assertEqual(code, 0)
+        self.assertEqual(job["worker_history"][0]["unverified"][0]["reason"], "conflicting_candidate_value")
+        self.assertEqual(job["receipt"]["result"], "Deposit: KRW 80,000.")
+        self.assertEqual(job["receipt"]["evidence"], [
+            {"role": "deposit", "line": 1, "quote": text, "values": [80000]},
+        ])
+
+    def test_document_dispatch_reports_unconfirmed_default_date_after_model_approval(self):
+        source = self.directory / "revision.md"
+        source.write_text("# 개정 안내\n시행일은 미정입니다.\n서식이 바뀝니다.", encoding="utf-8")
+        content = "서식이 바뀝니다."
+        self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+                    [content, '{"outcome":"approved","reason":"Checks passed."}', content])
+        code, job = self.cli("--task", "document", "--input", str(source), "--prompt", "요약하세요.")
+        self.assertEqual(code, 2)
+        self.assertIsNone(job["receipt"]["result"])
+        self.assertEqual(job["receipt"]["unverified"], [
+            {"role": "effective_date", "line": 2, "quote": "시행일은 미정입니다.",
+             "reason": "source_value_unverified"},
+        ])
 
     def test_document_gate_respects_exclusions_and_korean_date_paraphrase(self):
         from document_task import required_evidence

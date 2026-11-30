@@ -6,8 +6,8 @@
 - 문서 작업은 원문에서 필수 날짜와 금액을 대조하고 작업 ID, 승인 상태, 근거 행과 미확인 항목을 회신합니다. [문서 작업 인계와 회신](dispatch-plan.md#문서-작업-인계와-회신)
 - 무료 검수 어댑터 설정은 `provider`(`antigravity`, `grok`, `copilot`, `opencode` 중 하나)와 `argv`(실행 파일의 절대 경로로 시작하는 인자 배열, Windows에서는 `.exe`) 두 키로 구성합니다. `run --free-config`에는 설정 객체 하나를, `dispatch --reviewers`에는 공급자마다 설정 객체 하나를 우선순위 순으로 담은 JSON 배열을 지정합니다.
 - `dispatch`의 워커 후보 배정과 명시적으로 설정한 외부 어댑터의 사전 평가에는 Laya가 사용됩니다. `python -m pip install --target .runs/laya laya==0.5.3` 후 `python route_laya.py --preload`로 영어 체크포인트를 준비합니다. 공유 설치의 경우 `HARNESS_LAYA_ROOT`를 `laya/`와 `laya-cache/`가 있는 디렉터리로 지정합니다. 실행 중에는 오프라인으로 읽습니다.
-- 로컬 Ollama 전송기는 허용된 모델 태그·다이제스트와 요청을 검사한 뒤 지정된 모델로 직접 보냅니다. 외부 어댑터는 Laya 사전 평가를 거치며 평가를 실행하지 못하면 호출을 중단합니다. 후보와 신뢰도 0.65 이상이 일치하면 `laya`, 유효한 보류 또는 저신뢰 결과에 기존 평가 모델을 사용하면 `evaluated_fallback`으로 기록합니다.
-- 게이트웨이는 `.runs/gateway/`에 호출별 JSONL로 역할·모델·경로와 백엔드 시작·반환·실패를 기록합니다. `route_start.routing`은 Laya 사전 평가일 때 `laya`, Ollama 직접 전달일 때 `fixed_local`입니다. 직접 전달의 `backend_start`는 `policy: fixed_local`과 `decision: null`을 기록합니다. 반환 후 업무별 결과 검사가 이어집니다. `HARNESS_GATEWAY_TRACES`로 경로를 바꿀 수 있습니다.
+- 로컬 Ollama 전송기와 OpenCode 로컬 어댑터는 태그·다이제스트를 대조하고 `remote_model`이나 `remote_host`가 표시된 모델을 거절합니다. 외부 어댑터는 Laya 사전 평가를 한 번 거칩니다. 평가에는 최대 35초를 쓰며, 사전 평가와 어댑터 실행은 전체 한도(`run` 15초, `dispatch` 50초)를 공유합니다. 후보와 신뢰도 0.65 이상이 일치하면 `laya`, 유효한 보류 또는 저신뢰 결과에서 평가 후보를 사용하면 `evaluated_fallback`으로 기록합니다.
+- 게이트웨이는 `.runs/gateway/`에 호출별 JSONL을 남깁니다. `adapter_start`는 외부 어댑터 프로세스 시작 시도를, `backend_start`는 Ollama 전송 또는 내장 OpenCode 추론 명령 시작 시도를 기록합니다. 외부 어댑터의 실제 추론 수는 어댑터 자체 기록으로 확인합니다. 검증된 로컬 경로는 `policy: fixed_local`, 명시적인 OpenCode Console 경로는 `policy: free_console`으로 기록합니다. `HARNESS_GATEWAY_TRACES`로 경로를 바꿀 수 있습니다.
 - Jev 라우팅은 기본으로 꺼져 있습니다. `dispatch --use-jev`를 지정하면 Laya의 저신뢰 작업에 대해 외부 OpenCode 모델에 완료 기준과 근거 요약을 보내 경로 선택을 요청합니다.
 
 ## 일상 업무 CLI
@@ -16,15 +16,21 @@
 
 | 명령 예 | 입력과 결과 |
 |---|---|
-| `python harness.py reconcile --orders orders.csv --payments payments.csv` | 두 CSV의 `id,won`으로 입금을 합산해 차액(입금−주문)을 표시합니다. 미배정 행은 `memo`의 주문번호와 선택적 `--note 정정메모.txt`를 사용합니다. |
-| `python harness.py impact --root . --config settings.json --key cache.ttl --new 45` | 점으로 구분한 JSON 키와 새 JSON 값의 형식을 확인하고 영향을 받는 파일·행을 찾습니다. |
+| `python harness.py reconcile --orders orders.csv --payments payments.csv` | 두 CSV의 `id,won`으로 입금을 합산해 차액(입금−주문)을 표시합니다. ID가 빈 입금에는 `memo`의 주문번호와 선택적 `--note 정정메모.txt`를 사용합니다. |
+| `python harness.py impact --root . --config settings.json --key cache.ttl --new 45` | 최상위의 정확한 키를 먼저 확인하고, 없으면 점으로 구분한 중첩 키를 읽습니다. 점 키 표기를 검색하고, 중첩 키는 `cfg["cache"]["ttl"]`, `settings.cache.ttl` 같은 Python 참조도 찾습니다. |
 | `python harness.py dedup --input customers.csv --details` | `id,name`으로 이름을 정규화합니다. 일치한 고객과 이름 충돌의 원본 레코드를 함께 회신합니다. `--note`로 관련 메모를 제공할 수 있습니다. |
 | `python harness.py search --root src --term "max_items" --glob "*.py"` | 고정 문자열이 있는 행과 내용을 반환합니다. 검색·영향 검토에서 직접 일치가 없으면 반복 가능한 `--related 검색어`로 후보 근거를 찾을 수 있습니다. |
-| `python harness.py assign --rules teams.json --text "배송 주소 변경"` | JSON 규칙 예시는 `{"물류팀":["배송 주소"],"구매팀":["발주"]}`입니다. 일치하는 팀을 모두 반환하고 새 표현은 근거 인용을 요구합니다. |
-| `python harness.py report --input amounts.csv --period 2026-11 --reason 정산` | `won` 열의 건수·합계·사유를 담은 Markdown을 JSON의 `result`에 반환합니다. 사유 판단은 `--note`와 반복 가능한 `--reason-code`로 요청합니다. |
+| `python harness.py assign --rules teams.json --text "배송 주소 변경"` | JSON 규칙 예시는 `{"물류팀":["배송 주소"],"구매팀":["발주"]}`입니다. 긍정 절과 일치하는 팀을 반환하고 새 표현은 근거 인용을 요구합니다. |
+| `python harness.py report --input amounts.csv --period 2026-11 --reason 정산` | `YYYY-MM`으로 요청하면 소문자 `date` 열의 날짜를 `YYYY-MM-DD`로 검증하고 해당 월의 `won`만 집계합니다. 사유 판단은 `--note`와 반복 가능한 `--reason-code`로 요청합니다. |
 | `python harness.py minutes --audio meeting.wav --language ko` | 16 kHz 모노 PCM16 WAV(최대 10분)를 전사하고 결정·행동·담당·기한을 추출합니다. `--transcribe-only`는 전사만, `--transcript notes.txt`는 기존 전사문을 사용합니다. |
 
 검색·영향 검토에는 PATH의 ripgrep, 음성에는 whisper.cpp의 `whisper-cli`(또는 `WHISPER_CLI` 경로)와 `WHISPER_MODEL`이 가리키는 GGML 가중치가 필요합니다. CSV 금액은 단일 통화 원 단위 정수입니다. 판단이 남으면 짧은 근거만 로컬 `qwen3.5:4b`에 2,048 컨텍스트로 전달합니다. 배정 결과는 팀 목록이며 모델이 개입하면 원문 인용을 `evidence`에 담습니다. 배정·사유 선택에서는 인용문과 선택된 규칙의 어휘가 연결되어야 합니다. `--reason-code "cancel=승인 취소"`처럼 사용자 용어를 지정할 수 있습니다. 원자료 부족·입력 한도 초과는 보류합니다. 모델이 인용한 전사문에도 음성 인식 오류가 있을 수 있습니다.
+
+`report`에서 `YYYY-MM`인 기간과 `date` 열을 함께 사용하면 해당 월에 행이 없을 때 0건을 반환합니다. 날짜 열이 없으면 이미 그 달로 선별된 표로 간주합니다. 자유 제목을 사용하면 표 전체를 집계합니다. XLSX의 `date`는 ISO 날짜 문자열과 Excel 날짜 셀을 읽습니다.
+
+주문에 없는 명시적 입금 ID가 있으면 기본 `reconcile`은 `unknown_order_id`와 종료 코드 2를 반환합니다. `python harness.py reconcile --orders orders.csv --payments payments.csv --details`도 종료 코드 2를 반환하며, 미등록 입금은 `unassigned`로, 등록된 주문의 차액과 원본 행은 `differences`, `orders`, `payments`로 확인할 수 있습니다.
+
+`impact`는 `--root`, `--glob`, ripgrep의 기본 제외 범위 안에서 참조를 찾습니다. `unknown_key`는 설정에 키가 없다는 뜻이고, `no_references`는 검색한 범위에 지원되는 참조를 찾지 못했다는 뜻입니다. 동적 키, 별칭으로 나뉜 접근, 파싱할 수 없는 파일은 Python 인덱싱 검색 범위 밖입니다.
 
 ### cuteclaw 홈 채팅
 
@@ -93,4 +99,4 @@ python harness.py dispatch --job .runs/document.json --task document --input min
 
 문서는 TXT와 Markdown을 바로 읽습니다. 텍스트 PDF와 본문·단순 표가 담긴 DOCX는 `python -m pip install "pypdf>=6,<7" "python-docx>=1.2,<2"`로 로컬 파서를 설치한 뒤 사용합니다. PDF/DOCX 파일은 최대 1 MiB이며 PDF는 16쪽까지 읽습니다. PDF의 스캔·그래픽·링크 주석·빈 페이지나 DOCX의 각주·병합 표처럼 일부 내용을 빠뜨릴 수 있는 구조를 감지하면 오류를 반환합니다.
 
-작업 파일에 입력과 검수 이력을 저장하고 `worker.artifact.result`에 결과를 반환합니다. 종료 코드 `0`은 독립 로컬 모델 승인, `2`는 검수 보류, `1`은 요청 또는 저장 오류입니다. 로컬 검수가 일시적으로 실패한 작업은 `dispatch --job .runs/python.json --resume --retry-unavailable`로 검수를 한 번 다시 시도할 수 있습니다. 코드 생성은 Python 3.11에서 문법을 확인하고 소스 문자열을 반환합니다. 네 업무의 생성과 검수는 로컬 Ollama에서 이뤄집니다.
+작업 파일에 입력과 검수 이력을 저장하고 `worker.artifact.result`에 결과를 반환합니다. 종료 코드 `0`은 독립 로컬 모델 승인, `2`는 검수 보류, `1`은 요청 또는 저장 오류입니다. 로컬 검수가 일시적으로 실패한 작업은 `dispatch --job .runs/python.json --resume --retry-unavailable`로 검수를 한 번 다시 시도할 수 있습니다. 코드 생성의 `worker.artifact.validation`에는 Python 3.11 문법 검사 결과와 `functional_tests: not_run`이 기록됩니다. `reviews`는 요구사항에 대한 모델의 검수 이력입니다. 생성 코드의 동작 확인에는 요청에 맞춘 테스트 실행이 필요합니다. 네 업무의 생성과 검수는 로컬 Ollama에서 이뤄집니다.

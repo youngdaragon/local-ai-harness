@@ -1,12 +1,16 @@
 """Bounded process and loopback HTTP transports."""
 from http.client import HTTPConnection, HTTPException
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from queue import Empty, Queue
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryFile
 from threading import Thread
+from time import monotonic, sleep
 
 MODELS = {
     "gemma3:1b": "97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c",
@@ -32,6 +36,13 @@ def adapter_env():
     return {key: os.environ[key] for key in keys if key in os.environ}
 
 
+def approved_local_tag(tags, model, digest):
+    models = tags.get("models")
+    return bool(digest and isinstance(models, list) and any(
+        isinstance(tag, dict) and tag.get("name") == model and tag.get("digest") == digest
+        and not tag.get("remote_model") and not tag.get("remote_host") for tag in models))
+
+
 def strict_json(data):
     def unique(pairs):
         result = {}
@@ -47,20 +58,74 @@ def strict_json(data):
     return json.loads(data, object_pairs_hook=unique, parse_constant=invalid_constant)
 
 
-def run_bounded(command, payload, timeout, limit, *, cwd=None, env=None, include_stderr=False):
+class WindowsProcessJob:
+    ACCOUNTING_INFORMATION_CLASS = 1
+    TERMINATION_GRACE = 0.5
+    TERMINATION_POLL = 0.01
+
+    class Accounting(ctypes.Structure):
+        _fields_ = [("times", ctypes.c_longlong * 4), ("page_faults", wintypes.DWORD),
+                    ("total_processes", wintypes.DWORD), ("active_processes", wintypes.DWORD),
+                    ("terminated_processes", wintypes.DWORD)]
+
+    def __init__(self):
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        self.kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        self.kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        self.kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        self.kernel.QueryInformationJobObject.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+        self.kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self.handle = self.kernel.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def assign(self, process):
+        if not self.kernel.AssignProcessToJobObject(self.handle, int(process._handle)) and process.poll() is None:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def close(self, *, cancel):
+        try:
+            if not cancel:
+                return True
+            if not self.kernel.TerminateJobObject(self.handle, 1):
+                return False
+            # Children may still hold the adapter's working directory during termination.
+            deadline = monotonic() + self.TERMINATION_GRACE
+            counts = self.Accounting()
+            while monotonic() < deadline and self.kernel.QueryInformationJobObject(
+                    self.handle, self.ACCOUNTING_INFORMATION_CLASS, ctypes.byref(counts), ctypes.sizeof(counts), None):
+                if not counts.active_processes:
+                    return True
+                sleep(self.TERMINATION_POLL)
+            return False
+        finally:
+            self.kernel.CloseHandle(self.handle)
+
+
+def run_bounded(command, payload, timeout, limit, *, cwd=None, env=None, include_stderr=False, kill_tree=False):
     """Return bounded stdout, including the bytes received before a timeout."""
+    if timeout <= 0:
+        return "timeout", b""
     output = bytearray()
     completed = Queue(maxsize=1)
     with TemporaryFile() as source:
         source.write(payload)
         source.seek(0)
         try:
+            job = WindowsProcessJob() if kill_tree and os.name == "nt" else None
+        except OSError:
+            return "process_isolation_failure", b""
+        try:
             process = subprocess.Popen(
                 command, stdin=source, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT if include_stderr else subprocess.DEVNULL,
-                cwd=cwd, env=env,
+                cwd=cwd, env=env, start_new_session=kill_tree and os.name != "nt",
             )
         except OSError:
+            if job:
+                job.close(cancel=False)
             return "launch_failure", b""
 
         def collect():
@@ -76,15 +141,29 @@ def run_bounded(command, payload, timeout, limit, *, cwd=None, env=None, include
             except OSError:
                 completed.put(("read_failure", None))
 
-        Thread(target=collect, daemon=True).start()
+        reason, code = "interrupted", None
         try:
+            if job:
+                try:
+                    job.assign(process)
+                except OSError:
+                    return "process_isolation_failure", b""
+            Thread(target=collect, daemon=True).start()
             reason, code = completed.get(timeout=timeout)
         except Empty:
             reason, code = "timeout", None
         finally:
+            if job:
+                if not job.close(cancel=reason != "exit"):
+                    reason = "process_cleanup_failure"
+            elif kill_tree and os.name != "nt" and reason != "exit":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
             if process.poll() is None:
                 process.kill()
-                process.wait()
+            process.wait()
         return (str(code) if reason == "exit" else reason), bytes(output)
 
 
@@ -92,8 +171,8 @@ class UpstreamFailure(Exception):
     pass
 
 
-def local_json(method, port, path, payload=None):
-    connection = HTTPConnection("127.0.0.1", port, timeout=60)
+def local_json(method, port, path, payload=None, *, timeout=60):
+    connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request(method, path, payload, {"Content-Type": "application/json"})
         response = connection.getresponse()
@@ -122,14 +201,10 @@ def ollama_worker():
         return
     try:
         tags = local_json("GET", port, "/api/tags")
-        models = tags.get("models")
-        if not isinstance(models, list):
+        if not isinstance(tags.get("models"), list):
             raise ValueError("missing models")
         digest = ({**MODELS, **TASK_MODELS} if mode else MODELS).get(model)
-        if not digest or not any(isinstance(tag, dict) and tag.get("name") == model
-                                 and tag.get("digest") == digest
-                                 and not tag.get("remote_model") and not tag.get("remote_host")
-                                 for tag in models):
+        if not approved_local_tag(tags, model, digest):
             raise UpstreamFailure("model_unapproved")
         import gateway
         body = strict_json(payload)
@@ -137,7 +212,7 @@ def ollama_worker():
             raise UpstreamFailure("model_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
         endpoint = "/api/chat" if mode == "chat" else "/api/generate"
-        with gateway.call(model, role, fixed_local=True):
+        with gateway.call(model, role, policy="fixed_local"):
             print("generate", flush=True)
             generation = local_json("POST", port, endpoint, payload)
         print(json.dumps({"generation": generation}))

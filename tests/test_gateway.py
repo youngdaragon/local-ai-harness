@@ -13,11 +13,12 @@ class RequiredGateway(unittest.TestCase):
         for selected, confidence, policy in (("model", .9, "laya"), ("hold", .8, "evaluated_fallback")):
             with self.subTest(selected=selected), TemporaryDirectory() as tmp, \
                     patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
-                    patch("route_laya.predict", return_value={"selected": selected, "confidence": confidence}) as predict:
-                with gateway.call("model", "review"):
+                    patch("gateway.run_bounded", return_value=("0", json.dumps({
+                        "selected": selected, "confidence": confidence}).encode())) as predict:
+                with gateway.call("model", "review", timeout=10):
                     pass
                 events = [json.loads(s) for s in next(Path(tmp).glob("*.jsonl")).read_text().splitlines()]
-                self.assertEqual([e["event"] for e in events], ["route_start", "backend_start", "backend_return"])
+                self.assertEqual([e["event"] for e in events], ["route_start", "adapter_start", "adapter_return"])
                 self.assertEqual(events[0]["routing"], "laya")
                 self.assertEqual(events[1]["policy"], policy)
                 predict.assert_called_once()
@@ -29,7 +30,7 @@ class RequiredGateway(unittest.TestCase):
             path.touch()
             with patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": str(path)}), \
                     self.assertRaisesRegex(transports.UpstreamFailure, "gateway_trace_unavailable"):
-                with gateway.call("model", "generate"):
+                with gateway.call("model", "generate", policy="fixed_local"):
                     self.fail("called without recording route")
 
     def test_failed_trace_cannot_mask_backend_interrupt(self):
@@ -52,15 +53,14 @@ class RequiredGateway(unittest.TestCase):
             return TextIOWrapper(BufferedWriter(FullDisk()), encoding="utf-8")
         with TemporaryDirectory() as tmp, patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
                 patch.object(Path, "open", side_effect=open_trace), \
-                patch("route_laya.predict", return_value={"selected": "model", "confidence": 1}), \
                 self.assertRaises(KeyboardInterrupt):
-            with gateway.call("model", "review"):
+            with gateway.call("model", "review", policy="fixed_local"):
                 raise KeyboardInterrupt
 
     def test_router_failure_prevents_backend_request(self):
         with TemporaryDirectory() as tmp, patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
-                patch("route_laya.predict", side_effect=ImportError), \
+                patch("gateway.run_bounded", return_value=("1", b"")), \
                 self.assertRaises(transports.UpstreamFailure):
             import gateway
-            with gateway.call("model", "generate"):
+            with gateway.call("model", "generate", timeout=10):
                 self.fail("backend called after unavailable router")
