@@ -1,4 +1,5 @@
 import json
+from gateway_fixture_env import setUpModule
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -79,7 +80,7 @@ class ExperimentTest(unittest.TestCase):
         for jev_result in (None, {"failure": "http_429"}):
             with self.subTest(jev_result=jev_result), TemporaryDirectory() as directory:
                 output = Path(directory) / "run"
-                with patch.object(sys, "argv", ["experiment", str(output)]), \
+                with patch.object(sys, "argv", ["experiment", str(output), "--use-jev"]), \
                      patch.object(experiment, "select_worker", return_value=("qwen3.5:4b", {})), \
                      patch.object(experiment, "run_case", return_value={
                          "laya": {}, "assignment": "existing", "jev": jev_result,

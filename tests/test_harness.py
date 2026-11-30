@@ -1,4 +1,5 @@
 import json
+from gateway_fixture_env import setUpModule
 from pathlib import Path
 import unittest
 

@@ -1,0 +1,92 @@
+[
+  {
+    "name": "available_copy",
+    "steps": [
+      {
+        "events": [
+          [
+            "start",
+            "borrow",
+            "atlas",
+            "lee"
+          ]
+        ],
+        "expect": [
+          "borrowed"
+        ]
+      },
+      {
+        "events": [
+          [
+            "other",
+            "borrow",
+            "atlas",
+            "kim"
+          ]
+        ],
+        "expect": [
+          "unavailable"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "reservation_order",
+    "steps": [
+      {
+        "events": [
+          [
+            "r1",
+            "reserve",
+            "novel",
+            "kai"
+          ],
+          [
+            "r2",
+            "reserve",
+            "novel",
+            "sky"
+          ],
+          [
+            "b1",
+            "borrow",
+            "novel",
+            "sky"
+          ],
+          [
+            "b2",
+            "borrow",
+            "novel",
+            "kai"
+          ]
+        ],
+        "expect": [
+          "reserved",
+          "queued",
+          "unavailable",
+          "borrowed"
+        ]
+      },
+      {
+        "events": [
+          [
+            "x",
+            "return",
+            "novel",
+            "kai"
+          ],
+          [
+            "b3",
+            "borrow",
+            "novel",
+            "sky"
+          ]
+        ],
+        "expect": [
+          "returned",
+          "borrowed"
+        ]
+      }
+    ]
+  }
+]

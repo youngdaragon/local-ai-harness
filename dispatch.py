@@ -1,4 +1,4 @@
-"""Durable, bounded dispatch for the log outcome CLI."""
+"""Durable, bounded dispatch for local tasks."""
 import json
 from pathlib import Path
 import sqlite3
@@ -6,7 +6,10 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic
 
+import codegen
+import dispatch_tasks
 from harness import INPUT_BYTES, ROOT, read_local, result, scan, valid_free_config
+from route_laya import resolve_worker
 from route_jev import ask_jev, execute_choice
 from transports import InputError, adapter_env, run_bounded, strict_json
 
@@ -14,6 +17,7 @@ WORKERS = {
     "qwen3.5:4b": "v1 nested JSONL verification 8/8; cuteclaw raw log exact match 3/12",
     "gemma3:1b": "v1 nested JSONL verification 7/8; cuteclaw raw log exact match 0/12; 806 MB",
 }
+OLLAMA_PORT = 11434
 CRITERIA = (
     "Use only request_end records whose request ID matches exactly. Return the status "
     "(OK, explicit failure code, or UNKNOWN for missing, redacted or conflicting results), "
@@ -23,11 +27,16 @@ CRITERIA = (
 
 
 def add_command(commands):
-    parser = commands.add_parser("dispatch", help="dispatch a log assessment and review")
+    parser = commands.add_parser("dispatch", help="dispatch and review a local task")
     parser.add_argument("--job", required=True, type=Path)
+    parser.add_argument("--task", choices=dispatch_tasks.WORKERS)
+    parser.add_argument("--input", type=Path)
+    parser.add_argument("--source-language")
+    parser.add_argument("--target-language")
+    parser.add_argument("--prompt", help="question for an image or instruction for a document")
     parser.add_argument("--request-id")
     parser.add_argument("--log", type=Path)
-    parser.add_argument("--format", choices=("kv", "jsonl"), default="kv")
+    parser.add_argument("--format", choices=("kv", "jsonl"))
     parser.add_argument("--reviewers", type=Path, help="ordered list of verified free adapters")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--use-jev", action="store_true",
@@ -59,17 +68,27 @@ def read_job(path):
         raise InputError("invalid_job")
     request = job["request"]
     worker = job["worker"]
+    if not isinstance(request, dict):
+        raise InputError("invalid_job")
+    task = request.get("task")
+    if task is None:
+        valid = (all(isinstance(request.get(key), str) for key in ("format", "log", "request_id"))
+                 and request["format"] in ("kv", "jsonl"))
+        candidates = WORKERS
+    else:
+        valid = (dispatch_tasks.valid_request(request)
+                 and dispatch_tasks.bounded_text(job["criteria"], 2048))
+        candidates = dispatch_tasks.WORKERS[task] if valid else {}
     if (job["status"] not in ("pending", "dispatching", "reviewing", "awaiting_approval", "approved")
-            or not isinstance(request, dict)
-            or not all(isinstance(request.get(key), str) for key in ("format", "log", "request_id"))
-            or request["format"] not in ("kv", "jsonl")
+            or not valid
             or not all(isinstance(job[key], list) for key in ("workers", "worker_history", "routing", "reviews"))
-            or not all(isinstance(model, str) and model in WORKERS for model in job["workers"])
+            or not all(isinstance(model, str) and model in candidates for model in job["workers"])
             or not all(isinstance(entry, dict) and {"provider", "worker", "outcome"} <= entry.keys()
                        and all(isinstance(entry[key], str) for key in ("provider", "worker", "outcome"))
+                       and (not task or entry.get("model") is None or isinstance(entry["model"], str))
                        for entry in job["reviews"])
             or (worker is not None and (not isinstance(worker, dict)
-                or not isinstance(worker.get("model"), str)
+                or not isinstance(worker.get("model"), str) or worker["model"] not in candidates
                 or not isinstance(worker.get("exit"), str)
                 or not isinstance(worker.get("artifact"), dict)))):
         raise InputError("invalid_job")
@@ -86,27 +105,15 @@ def invoke(command, packet, timeout, limit, cwd=None, env=None):
     return code, value if isinstance(value, dict) else {}, round((monotonic() - start) * 1000)
 
 
-def select_worker(packet, attempts):
-    candidates = {key: value for key, value in WORKERS.items() if key not in attempts}
+def select_worker(packet, attempts, workers=WORKERS):
+    candidates = {key: value for key, value in workers.items() if key not in attempts}
     if not candidates:
         return None, {"reason": "worker_limit"}
     code, answer, ms = invoke(
         [sys.executable, str(ROOT / "route_laya.py")],
         {**packet, "candidates": candidates}, 20, 4096,
     )
-    selected = answer.get("selected")
-    confidence = answer.get("confidence")
-    if (code == "0" and isinstance(selected, str) and selected in candidates
-            and type(confidence) in (int, float) and 0.65 <= confidence <= 1):
-        return selected, {"reason": "laya", "elapsed_ms": ms, "details": answer}
-    return next(iter(candidates)), {
-        "reason": "evaluated_fallback", "elapsed_ms": ms,
-        "failure": answer.get("failure", (
-            "below_confidence" if isinstance(selected, str) and selected in candidates
-            else "no_choice" if code == "0" else code
-        )),
-        "details": {key: answer[key] for key in ("selected", "confidence") if key in answer},
-    }
+    return resolve_worker(candidates, code, answer, ms)
 
 
 def work(request, packet, model, directory):
@@ -129,8 +136,14 @@ def work(request, packet, model, directory):
 
 
 def review(config, packet):
-    with TemporaryDirectory() as isolated:
-        code, answer, ms = invoke(config["argv"], packet, 50, 8192, cwd=isolated, env=adapter_env())
+    import gateway
+    start = monotonic()
+    try:
+        with TemporaryDirectory() as isolated, gateway.call(config["provider"], "review dispatch result"):
+            code, answer, _ = invoke(config["argv"], packet, 50, 8192, cwd=isolated, env=adapter_env())
+    except gateway.UpstreamFailure as error:
+        code, answer = str(error), {}
+    ms = round((monotonic() - start) * 1000)
     outcome = answer.get("outcome")
     reason = answer.get("reason")
     if code != "0":
@@ -164,18 +177,24 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
     if job["reason"] == "interrupted_worker" and job["revision"] is None:
         job["revision"] = "Previous local worker ended before its artifact was recovered."
     request = job["request"]
-    packet = {"task": "Determine one log request outcome", "criteria": CRITERIA,
-              "format": request["format"]}
+    task = request.get("task")
+    if task:
+        workers = dispatch_tasks.WORKERS[task]
+        packet = {"task": task, "criteria": job["criteria"]}
+    else:
+        workers = WORKERS
+        packet = {"task": "Determine one log request outcome", "criteria": CRITERIA,
+                  "format": request["format"]}
     while True:
         if job["worker"] is None or job["revision"] is not None:
             previous = job["worker"]
             route_packet = {**packet, "revision": job["revision"]}
-            model, route = select_worker(route_packet, job["workers"])
+            model, route = select_worker(route_packet, job["workers"], workers)
             if model is None:
                 job.update(status="awaiting_approval", reason="revision_limit")
                 break
             jev = {}
-            if use_jev and route.get("failure") == "below_confidence" and not job.get("jev_attempted"):
+            if not task and use_jev and route.get("failure") == "below_confidence" and not job.get("jev_attempted"):
                 job["jev_attempted"] = True
                 write_job(path, job)
                 (decision, _), lines, reason = scan(request["log"], request["request_id"], request["format"])
@@ -191,10 +210,15 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 if failure:
                     jev["execution_failure"] = failure
                     write_job(path, job)
-            job["worker"] = selected_worker or work(request, route_packet, model, path.parent)
+            if task:
+                job["worker"] = dispatch_tasks.work(request, job["criteria"], job["revision"], model, OLLAMA_PORT)
+            else:
+                job["worker"] = selected_worker or work(request, route_packet, model, path.parent)
             job["worker_history"].append(job["worker"])
             job.update(status="pending", revision=None)
-            if previous and previous["artifact"].get("result") == job["worker"]["artifact"].get("result"):
+            current_result = job["worker"]["artifact"].get("result")
+            if (previous and (not task or current_result is not None)
+                    and previous["artifact"].get("result") == current_result):
                 before = (previous["exit"], previous["artifact"].get("needs_review"))
                 after = (job["worker"]["exit"], job["worker"]["artifact"].get("needs_review"))
                 if before == after:
@@ -204,40 +228,54 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
 
         worker = job["worker"]
         artifact = worker["artifact"]
-        # Normalize records locally. The external review sees evidence for the requested
-        # record and the contract, without the request ID, paths or unrelated raw lines.
-        (decision, status), lines, scan_reason = scan(
-            request["log"], request["request_id"], request["format"])
-        evidence = result(status, lines)
-        worker_result = artifact.get("result")
-        verdict_packet = {**packet, "evidence": evidence, "decision": decision, "scan_reason": scan_reason,
-                          "artifact": worker_result, "exit": worker["exit"],
-                          "needs_review": artifact.get("needs_review")}
-        locally_valid = (worker["exit"] == "0" and artifact.get("needs_review") is False
-                         and worker_result == evidence)
-        if len(json.dumps(verdict_packet)) > 4096:
-            job.update(status="awaiting_approval", reason="review_input_limit")
-            break
-        attempted = {(entry["provider"], entry["worker"]) for entry in job["reviews"]}
+        locally_valid = worker["exit"] == "0" and artifact.get("needs_review") is False
+        review_key = "provider"
+        if task:
+            if not locally_valid or not dispatch_tasks.bounded_text(
+                    artifact.get("result"), dispatch_tasks.ARTIFACT_LIMIT + 1):
+                job["revision"] = worker.get("failure") or "invalid_worker_artifact"
+                write_job(path, job)
+                continue
+            reviewer_model = next((model for model in workers if model != worker["model"]), None)
+            reviewers = [{"provider": "ollama", "model": reviewer_model}] if reviewer_model else []
+            review_key = "model"
+        else:
+            # External review sees selected evidence without IDs, paths or unrelated records.
+            (decision, status), lines, scan_reason = scan(
+                request["log"], request["request_id"], request["format"])
+            evidence = result(status, lines)
+            worker_result = artifact.get("result")
+            verdict_packet = {**packet, "evidence": evidence, "decision": decision, "scan_reason": scan_reason,
+                              "artifact": worker_result, "exit": worker["exit"],
+                              "needs_review": artifact.get("needs_review")}
+            locally_valid = locally_valid and worker_result == evidence
+            if len(json.dumps(verdict_packet)) > 4096:
+                job.update(status="awaiting_approval", reason="review_input_limit")
+                break
+        attempted = {(entry.get(review_key), entry["worker"]) for entry in job["reviews"]}
         temporary_failures = {"quota", "auth_required", "denied", "failed"}
-        unavailable = {entry["provider"] for entry in job["reviews"]
+        unavailable = {entry.get(review_key) for entry in job["reviews"]
                        if entry["outcome"] in temporary_failures}
         job["revision"] = None
-        eligible = [config for config in reviewers if config["provider"] not in unavailable
-                    and (config["provider"], worker["model"]) not in attempted]
+        eligible = [config for config in reviewers if config[review_key] not in unavailable
+                    and (config[review_key], worker["model"]) not in attempted]
         if retry:
-            eligible.extend(config for config in reviewers if config["provider"] in unavailable
-                            and not any(entry["provider"] == config["provider"] and entry.get("retry")
+            eligible.extend(config for config in reviewers if config[review_key] in unavailable
+                            and not any(entry.get(review_key) == config[review_key] and entry.get("retry")
                                         for entry in job["reviews"]))
         for config in eligible:
-            provider = config["provider"]
-            entry = {"provider": provider, "worker": worker["model"], "outcome": "started"}
-            if provider in unavailable:
+            entry = {"provider": config["provider"], "worker": worker["model"], "outcome": "started"}
+            if task:
+                entry["model"] = config["model"]
+            if config[review_key] in unavailable:
                 entry["retry"] = True
             job["reviews"].append(entry)
             job.update(status="reviewing", reason=None)
             write_job(path, job)
-            entry.update(review(config, verdict_packet))
+            if task:
+                entry.update(dispatch_tasks.review(request, job["criteria"], worker, config["model"], OLLAMA_PORT))
+            else:
+                entry.update(review(config, verdict_packet))
             job["status"] = "pending"
             if entry["outcome"] == "approved" and locally_valid:
                 job.update(status="approved", reason=None)
@@ -250,7 +288,7 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 break
             write_job(path, job)
         if job["revision"] is None:
-            job.update(status="awaiting_approval", reason="no_free_review")
+            job.update(status="awaiting_approval", reason="no_local_review" if task else "no_free_review")
             break
     write_job(path, job)
 
@@ -260,15 +298,17 @@ def dispatch(args):
     request = None
     if args.retry_unavailable and not args.resume:
         raise InputError("retry_requires_resume")
-    if args.log or args.request_id:
+    if args.task:
+        if args.reviewers or args.use_jev or any(value is not None for value in (args.log, args.request_id, args.format)):
+            raise InputError("conflicting_task_options")
+        request = dispatch_tasks.read_request(args, read_local)
+    elif any(value is not None for value in (args.input, args.source_language, args.target_language, args.prompt)):
+        raise InputError("task_required")
+    elif args.log or args.request_id:
         if args.log is None or not args.request_id or len(args.request_id) > 256:
             raise InputError("invalid_request")
-        request = {"request_id": args.request_id, "format": args.format,
+        request = {"request_id": args.request_id, "format": args.format or "kv",
                    "log": read_local(args.log, INPUT_BYTES)}
-    reviewers = strict_json(read_local(args.reviewers, 16384)) if args.reviewers else []
-    if (not isinstance(reviewers, list) or not all(map(valid_free_config, reviewers))
-            or len({entry["provider"] for entry in reviewers}) != len(reviewers)):
-        raise InputError("invalid_reviewers")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         lock = sqlite3.connect(str(path) + ".lock", timeout=0, isolation_level=None)
@@ -280,16 +320,27 @@ def dispatch(args):
         except sqlite3.Error as error:
             reason = "job_busy" if error.sqlite_errorcode == sqlite3.SQLITE_BUSY else "job_lock_failure"
             raise InputError(reason) from error
-        if path.exists():
+        exists = path.exists()
+        if exists:
             job = read_job(path)
             if request is not None and job["request"] != request:
                 raise InputError("job_request_mismatch")
         elif args.resume or request is None:
             raise InputError("job_missing")
         else:
-            job = {"request": request, "criteria": CRITERIA, "status": "pending",
+            job = {"request": request, "criteria": dispatch_tasks.CRITERIA.get(args.task, CRITERIA),
+                   "status": "pending",
                    "worker": None, "workers": [], "worker_history": [], "routing": [], "reviews": [],
                    "revision": None, "reason": None}
+        if job["request"].get("task") and (args.reviewers or args.use_jev):
+            raise InputError("conflicting_task_options")
+        if job["request"].get("task") == "codegen" and job["status"] != "approved":
+            codegen.require_python_311()
+        reviewers = strict_json(read_local(args.reviewers, 16384)) if args.reviewers else []
+        if (not isinstance(reviewers, list) or not all(map(valid_free_config, reviewers))
+                or len({entry["provider"] for entry in reviewers}) != len(reviewers)):
+            raise InputError("invalid_reviewers")
+        if not exists:
             write_job(path, job)
         run_job(path, job, reviewers, args.resume, args.retry_unavailable, args.use_jev)
         print(json.dumps({key: value for key, value in job.items() if key != "request"}))

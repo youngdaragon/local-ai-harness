@@ -1,0 +1,461 @@
+"""File-oriented local workflows. Paths and matching rules come from the caller."""
+from concurrent.futures import ThreadPoolExecutor
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+from tempfile import TemporaryDirectory
+import unicodedata
+import wave
+
+from dispatch_tasks import generate
+from transports import InputError, run_bounded, strict_json
+
+
+def read(path):
+    with path.open("rb") as stream:
+        data = stream.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise InputError("input_limit")
+    return data.decode("utf-8-sig")
+
+
+def rows(path, columns, sheet=None, optional=(), *, validate_amounts=True):
+    if path.suffix.lower() == ".xlsx":
+        from xlsx_input import xlsx_rows
+        records = xlsx_rows(path, columns, sheet, optional)
+        if validate_amounts and "won" in columns:
+            for record in records:
+                amount(record)
+        return records
+    if sheet is not None:
+        raise InputError("sheet_requires_xlsx")
+    import io
+    reader = csv.DictReader(io.StringIO(read(path), newline=""), strict=True)
+    header = reader.fieldnames or []
+    if not set(columns) <= set(header) or len(header) != len(set(header)):
+        raise InputError("invalid_columns")
+    records = list(reader)
+    if not records or any(None in row or None in row.values() for row in records):
+        raise InputError("incomplete_csv")
+    return records
+
+
+def amount(row):
+    if not re.fullmatch(r"[+-]?[0-9]+", row["won"].strip()):
+        raise InputError("invalid_amount")
+    return int(row["won"])
+
+
+class Hold(Exception):
+    pass
+
+
+def choose(role, source, options, metrics):
+    if not source.strip() or not options:
+        raise Hold("missing_evidence")
+    prompt = ("Select a supported option or abstain. Return JSON with choice and evidence. "
+              "Use an exact quote from source supporting the choice. Use null for uncertainty.\n" +
+              json.dumps({"task": role, "source": source, "options": options}, ensure_ascii=False))
+    if len(prompt.encode()) > 2200:
+        raise Hold("evidence_limit")
+    attempt = {}
+    schema = {"type": "object", "required": ["choice", "evidence"], "properties": {
+        "choice": {"enum": [*options, None]}, "evidence": {"type": "string"}}}
+    raw, failure, _ = generate(11434, "qwen3.5:4b", "generate", {"prompt": prompt, "format": schema},
+                               192, 2048, metrics=attempt, role="resolve a bounded evidence question")
+    metrics["calls"] = metrics.get("calls", 0) + attempt.get("calls", 0)
+    if failure:
+        raise Hold(failure)
+    try:
+        answer = strict_json(raw)
+        choice, quote = answer["choice"], answer["evidence"]
+        if isinstance(choice, str) and choice in options and isinstance(quote, str) and quote.strip() and quote in source:
+            return choice, quote
+    except (KeyError, ValueError, TypeError):
+        pass
+    raise Hold("unsupported_answer")
+
+
+def payment_order(row, order_ids):
+    key = row["id"].strip()
+    if key:
+        return key, "id", key
+    memo = row.get("memo", "")
+    explicit = memo.strip()
+    if explicit not in order_ids:
+        explicit = re.sub(r"^(?:order(?:\s+id)?|주문번호)(?:\s*[:#]\s*|\s+)", "", explicit, flags=re.I)
+    if explicit in order_ids:
+        return explicit, "memo", memo
+    return None, "memo", memo
+
+
+def corrected_order(memo, order_ids, note_path, metrics):
+    options = sorted(k for k in order_ids if re.search(r"(?<!\w)" + re.escape(k) + r"(?!\w)", memo))
+    note = read(note_path)
+    key, quote = choose("resolve payment order ID; cite the correction",
+                        memo + "\nCorrection: " + note, options, metrics)
+    if quote not in note or not re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", quote):
+        raise Hold("unsupported_order")
+    return key, "note", quote
+
+
+def reconcile_input(path, sheet, role):
+    records = rows(path, ("id", "won"), sheet, optional=("memo",) if role == "payments" else (),
+                   validate_amounts=False)
+    seen = set()
+    errors = []
+    for number, row in enumerate(records, 1):
+        try:
+            row["amount"] = amount(row)
+            if role == "orders":
+                key = row["id"].strip()
+                if not key or key in seen:
+                    raise InputError("ambiguous_order_id")
+                seen.add(key)
+        except (ValueError, InputError) as error:
+            errors.append({"role": role, "record": number, "error": str(error)})
+    return records, errors
+
+
+def reconcile(args, metrics):
+    if not getattr(args, "details", False):
+        balances = {}
+        for row in rows(args.orders, ("id", "won"), getattr(args, "orders_sheet", None)):
+            key = row["id"].strip()
+            if not key or key in balances:
+                raise InputError("ambiguous_order_id")
+            balances[key] = -amount(row)
+        order_ids = set(balances)
+        note = args.note
+        for row in rows(args.payments, ("id", "won"), getattr(args, "payments_sheet", None), optional=("memo",)):
+            key, _, memo = payment_order(row, order_ids)
+            if key is None:
+                if not note:
+                    raise Hold("unassigned_payment")
+                key, _, _ = corrected_order(memo, order_ids, note, metrics)
+                note = None
+            balances[key] = balances.get(key, 0) + amount(row)
+        return {key: value for key, value in balances.items() if value}
+
+    return reconciliation_details(args, metrics)
+
+
+def reconciliation_details(args, metrics):
+    report = {"sources": {}, "orders": {}, "payments": {}, "differences": {},
+              "unassigned": [], "errors": []}
+    if args.note:
+        report["sources"]["note"] = {"file": str(args.note)}
+    tables = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = {}
+        for role in ("orders", "payments"):
+            path = getattr(args, role)
+            sheet = getattr(args, role + "_sheet", None)
+            report["sources"][role] = {"file": str(path), "sheet": sheet}
+            pending[role] = pool.submit(reconcile_input, path, sheet, role)
+        for role, future in pending.items():
+            try:
+                tables[role], errors = future.result()
+                report["errors"].extend(errors)
+            except (csv.Error, ValueError, OSError, InputError) as error:
+                report["errors"].append({"role": role, "record": None,
+                                         "error": str(error)})
+    if report["errors"]:
+        return report
+    balances = {}
+    for number, row in enumerate(tables["orders"], 1):
+        key = row["id"].strip()
+        balances[key] = -row["amount"]
+        report["orders"][key] = {"record": number, "won": row["amount"]}
+    order_ids = set(balances)
+    correction_used = False
+    for number, row in enumerate(tables["payments"], 1):
+        evidence = {"record": number, "won": row["amount"]}
+        try:
+            key, field, basis = payment_order(row, order_ids)
+            if key is None:
+                if not args.note or correction_used:
+                    raise Hold("unassigned_payment")
+                correction_used = True
+                key, field, basis = corrected_order(basis, order_ids, args.note, metrics)
+            if key not in order_ids:
+                raise Hold("unknown_order_id")
+        except (Hold, ValueError, OSError, InputError) as error:
+            report["unassigned"].append({**evidence, "id": row["id"], "memo": row.get("memo", ""),
+                                         "reason": str(error)})
+            if not isinstance(error, Hold):
+                report["errors"].append({"role": "note", "payment_record": number, "error": str(error)})
+            continue
+        balances[key] = balances.get(key, 0) + row["amount"]
+        report["payments"].setdefault(key, []).append({**evidence, "field": field, "basis": basis})
+    differences = {key: n for key, n in balances.items() if n}
+    assigned = [row for group in report["payments"].values() for row in group]
+    order_total = sum(row["amount"] for row in tables["orders"])
+    payment_total = sum(row["amount"] for row in tables["payments"])
+    assigned_total = sum(row["won"] for row in assigned)
+    unassigned_total = sum(row["won"] for row in report["unassigned"])
+    if (len(assigned) + len(report["unassigned"]) != len(tables["payments"])
+            or payment_total != assigned_total + unassigned_total
+            or sum(differences.values()) != assigned_total - order_total):
+        raise InputError("reconciliation_total_mismatch")
+    report["totals"] = {"ordered": order_total, "received": payment_total,
+                        "assigned": assigned_total, "unassigned": unassigned_total}
+    report["differences"] = differences
+    return report
+
+
+def dedup(args, metrics):
+    groups = {}
+    for row in rows(args.input, ("id", "name"), getattr(args, "sheet", None)):
+        key = row["id"].strip()
+        name = " ".join(unicodedata.normalize("NFKC", row["name"]).split())
+        if not key or not name:
+            raise Hold("missing_identity")
+        groups.setdefault(key, set()).add(name)
+    result = {}
+    for key, names in groups.items():
+        if len(names) == 1:
+            result[key] = next(iter(names))
+        elif args.note:
+            name, quote = choose(f"official name for {key}", read(args.note), sorted(names), metrics)
+            if name not in quote:
+                raise Hold("unsupported_name")
+            result[key] = name
+        else:
+            raise Hold("conflicting_names")
+    return result
+
+
+def matches(root, term, glob, exclude=None):
+    if not root.is_dir() or not term.strip():
+        raise InputError("invalid_search")
+    cmd = ["rg", "--json", "--fixed-strings", "--glob", glob, "--", term, "."]
+    code, data = run_bounded(cmd, b"", 20, 1024 * 1024, cwd=root)
+    if code not in ("0", "1"):
+        raise InputError("search_" + code)
+    hits = {}
+    for line in data.splitlines():
+        event = strict_json(line)
+        if event["type"] == "match":
+            hit = event["data"]
+            path = Path(hit["path"].get("text", ""))
+            if exclude and (root / path).resolve() == exclude.resolve():
+                continue
+            hits[f'{path.as_posix()}:{hit["line_number"]}'] = hit["lines"].get("text", "").strip()
+    return hits
+
+
+def search(args, metrics):
+    hits = matches(args.root, args.term, args.glob)
+    if hits:
+        return hits
+    candidates = {}
+    for term in args.related:
+        candidates.update(matches(args.root, term, args.glob))
+    if not candidates:
+        raise Hold("no_matches")
+    key, quote = choose(args.term, "\n".join(f"{k} {v}" for k, v in candidates.items()), list(candidates), metrics)
+    if quote not in candidates[key]:
+        raise Hold("unsupported_match")
+    return {key: candidates[key]}
+
+
+def impact(args, metrics):
+    old = strict_json(read(args.config))
+    for component in args.key.split("."):
+        if not isinstance(old, dict) or component not in old:
+            raise Hold("unknown_key")
+        old = old[component]
+    new = strict_json(args.new)
+    if type(old) is not type(new):
+        raise InputError("invalid_type")
+    hits = matches(args.root, args.key, args.glob, exclude=args.config)
+    if not hits:
+        candidates = {}
+        for term in args.related:
+            candidates.update(matches(args.root, term, args.glob, exclude=args.config))
+        if not candidates:
+            raise Hold("no_references")
+
+        key, quote = choose(f"reference affected by change to {args.key} from {old} to {new}",
+                            "\n".join(f"{k} {v}" for k, v in candidates.items()), list(candidates), metrics)
+        if quote not in candidates[key]:
+            raise Hold("unsupported_reference")
+        hits = {key: candidates[key]}
+    return {"old": old, "new": new, "references": hits}
+
+
+def supports(quote, terms):
+    # A model-selected label needs a vocabulary anchor in the quoted evidence.
+    words = re.findall(r"[^\W_]+", quote.casefold())
+    clues = re.findall(r"[^\W_]+", " ".join(terms).casefold())
+    suffix = r"(?:에서|으로|에게|까지|부터|을|를|이|가|은|는|에|의|로|도|했습니다|합니다|했어요|됐습니다|됩니다)$"
+    words += [re.sub(suffix, "", w) for w in words if re.fullmatch(r"[가-힣]+", w)]
+    return any((a == b and len(a) >= 2) or
+               (min(len(a), len(b)) >= 4 and (a.startswith(b) or b.startswith(a)))
+               for a in words for b in clues)
+
+
+def assign(args, metrics):
+    rules = strict_json(read(args.rules))
+    if not isinstance(rules, dict) or not rules or not all(
+            team.strip() and isinstance(terms, list) and terms and
+            all(isinstance(t, str) and t.strip() for t in terms) for team, terms in rules.items()):
+        raise InputError("invalid_assignment_rules")
+    direct = [team for team, terms in rules.items()
+              if any(t.casefold() in args.text.casefold() for t in terms)]
+    if direct:
+        return direct
+    if not args.text.strip():
+        raise Hold("empty_request")
+    team, quote = choose("assign request using rules " + json.dumps(rules, ensure_ascii=False),
+                         args.text, list(rules), metrics)
+    if not supports(quote, rules[team]):
+        raise Hold("unsupported_assignment")
+    metrics["evidence"] = quote
+    return [team]
+
+
+def report(args, metrics):
+    amounts = [amount(row) for row in rows(args.input, ("won",), getattr(args, "sheet", None))]
+    if not args.period.strip():
+        raise InputError("empty_period")
+    reason = args.reason.strip() if args.reason else None
+    if not reason and args.note and args.reason_code:
+        definitions = {}
+        for entry in args.reason_code:
+            code, _, description = entry.partition("=")
+            if not code.strip() or code in definitions:
+                raise InputError("invalid_reason_code")
+            definitions[code] = description.strip() or code
+        reason, quote = choose("select report reason " + json.dumps(definitions, ensure_ascii=False),
+                               read(args.note), list(definitions), metrics)
+        if not supports(quote, [definitions[reason], reason]):
+            raise Hold("unsupported_reason")
+        metrics["evidence"] = quote
+    if not reason:
+        raise Hold("missing_reason")
+    return f"# {args.period}\n\nCount: {len(amounts)}\nTotal (KRW): {sum(amounts)}\nReason: {reason}\n"
+
+
+def minutes(args, metrics):
+    if args.transcript:
+        transcript = read(args.transcript).strip()
+    else:
+        with wave.open(str(args.audio), "rb") as stream:
+            if (stream.getnchannels(), stream.getsampwidth(), stream.getframerate()) != (1, 2, 16000):
+                raise InputError("expected_16k_mono_pcm16")
+            if stream.getnframes() > 16000 * 600:
+                raise InputError("audio_limit")
+            if not any(stream.readframes(stream.getnframes())):
+                raise Hold("no_signal")
+        binary = os.environ.get("WHISPER_CLI") or shutil.which("whisper-cli")
+        weights = os.environ.get("WHISPER_MODEL")
+        if not binary or not weights:
+            raise InputError("configure_WHISPER_CLI_and_WHISPER_MODEL")
+        with TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "speech"
+            cmd = [binary, "-m", weights, "-f", str(args.audio.resolve()), "-l", args.language,
+                   "-nt", "-np", "-otxt", "-of", str(prefix)]
+            code, _ = run_bounded(cmd, b"", 240, 65536)
+            if code != "0":
+                raise Hold("asr_" + code)
+            transcript = read(prefix.with_suffix(".txt")).strip()
+    if not transcript:
+        raise Hold("empty_transcript")
+    if args.transcribe_only:
+        return transcript
+    match = re.fullmatch(r"Decision[:,]\s*(.+?)\.\s*Action[:,]\s*(\w+) will (.+?) by ([\w -]+)\.?",
+                         transcript, re.I)
+    fields = ("decision", "owner", "action", "deadline")
+    if match:
+        return {"transcript": transcript, **dict(zip(fields, match.groups()))}
+    if len(transcript.encode()) > 1900:
+        raise Hold("evidence_limit")
+    prompt = ("Extract the confirmed decision, owner, action and deadline. Return a JSON object with these four "
+              "keys and exact excerpts as values. Use null if anything is uncertain or unassigned.\n" + transcript)
+    raw, failure, _ = generate(11434, "qwen3.5:4b", "generate", {"prompt": prompt, "format": "json"},
+                               256, 2048, metrics=metrics, role="extract meeting minutes")
+    if failure:
+        raise Hold(failure)
+    try:
+        obj = strict_json(raw)
+        if isinstance(obj, dict) and set(obj) == set(fields) and all(
+                isinstance(v, str) and v.strip() and v in transcript for v in obj.values()):
+            return {"transcript": transcript, **obj}
+    except ValueError:
+        pass
+    raise Hold("unconfirmed_minutes")
+
+
+def add_commands(commands):
+    def command(handler):
+        parser = commands.add_parser(handler.__name__)
+        parser.set_defaults(workload=handler)
+        return parser
+
+    orders = command(reconcile)
+    orders.add_argument("--details", action="store_true", help="include source records and all unassigned payments")
+    orders.add_argument("--orders", required=True, type=Path)
+    orders.add_argument("--payments", required=True, type=Path)
+    orders.add_argument("--orders-sheet", help="worksheet name for XLSX orders")
+    orders.add_argument("--payments-sheet", help="worksheet name for XLSX payments")
+    orders.add_argument("--note", type=Path)
+
+    names = command(dedup)
+    names.add_argument("--input", required=True, type=Path)
+    names.add_argument("--sheet", help="worksheet name for XLSX input")
+    names.add_argument("--note", type=Path)
+
+    lookup, change = command(search), command(impact)
+    for parser in (lookup, change):
+        parser.add_argument("--root", required=True, type=Path)
+        parser.add_argument("--glob", default="*")
+        parser.add_argument("--related", action="append", default=[])
+    lookup.add_argument("--term", required=True)
+    change.add_argument("--config", required=True, type=Path)
+    change.add_argument("--key", required=True)
+    change.add_argument("--new", required=True)
+
+    assignment = command(assign)
+    assignment.add_argument("--rules", required=True, type=Path)
+    assignment.add_argument("--text", required=True)
+
+    form = command(report)
+    form.add_argument("--input", required=True, type=Path)
+    form.add_argument("--sheet", help="worksheet name for XLSX input")
+    form.add_argument("--period", required=True)
+    form.add_argument("--reason")
+    form.add_argument("--note", type=Path)
+    form.add_argument("--reason-code", action="append")
+
+    meeting = command(minutes)
+    group = meeting.add_mutually_exclusive_group(required=True)
+    group.add_argument("--audio", type=Path)
+    group.add_argument("--transcript", type=Path)
+    meeting.add_argument("--language", default="auto")
+    meeting.add_argument("--transcribe-only", action="store_true")
+
+
+def run(args):
+    metrics = {}
+    try:
+        result = {"result": args.workload(args, metrics)}
+        code = 0
+        if getattr(args, "details", False):
+            report = result["result"]
+            if report["errors"]:
+                code = 1
+            elif report["unassigned"]:
+                code = 2
+    except Hold as error:
+        result, code = {"hold": str(error)}, 2
+    except (wave.Error, EOFError, csv.Error, ValueError, OSError, InputError) as error:
+        result, code = {"error": str(error)}, 1
+    if "evidence" in metrics:
+        result["evidence"] = metrics["evidence"]
+    print(json.dumps({**result, "model_calls": metrics.get("calls", 0)}))
+    return code

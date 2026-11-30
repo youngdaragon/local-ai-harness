@@ -14,6 +14,15 @@ CHOICES = {
 
 
 def ask_jev(state):
+    import gateway
+    try:
+        with gateway.call(JEV_MODEL, "choose execution method"):
+            return _request_jev(state)
+    except gateway.UpstreamFailure as error:
+        return {"failure": str(error), "elapsed_ms": 0}
+
+
+def _request_jev(state):
     payload = {
         "model": JEV_MODEL,
         "state": json.dumps(state),

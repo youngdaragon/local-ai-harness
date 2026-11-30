@@ -1,0 +1,64 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import transports
+
+
+class RequiredGateway(unittest.TestCase):
+    def test_valid_prediction_records_worker_choice_and_fallback_distinctly(self):
+        import gateway
+        for selected, confidence, policy in (("model", .9, "laya"), ("hold", .8, "evaluated_fallback")):
+            with self.subTest(selected=selected), TemporaryDirectory() as tmp, \
+                    patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
+                    patch("route_laya.predict", return_value={"selected": selected, "confidence": confidence}):
+                with gateway.call("model", "review"):
+                    pass
+                events = [json.loads(s) for s in next(Path(tmp).glob("*.jsonl")).read_text().splitlines()]
+                self.assertEqual([e["event"] for e in events], ["route_start", "backend_start", "backend_return"])
+                self.assertEqual(events[1]["policy"], policy)
+
+    def test_trace_path_failure_is_reported_before_inference(self):
+        import gateway
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "occupied"
+            path.touch()
+            with patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": str(path)}), \
+                    self.assertRaisesRegex(transports.UpstreamFailure, "gateway_trace_unavailable"):
+                with gateway.call("model", "generate"):
+                    self.fail("called without recording route")
+
+    def test_failed_trace_cannot_mask_backend_interrupt(self):
+        import gateway
+        from io import BufferedWriter, RawIOBase, TextIOWrapper
+
+        class FullDisk(RawIOBase):
+            writes = 0
+
+            def writable(self):
+                return True
+
+            def write(self, data):
+                FullDisk.writes += 1
+                if FullDisk.writes > 2:
+                    raise OSError("full")
+                return len(data)
+
+        def open_trace(*args, **kwargs):
+            return TextIOWrapper(BufferedWriter(FullDisk()), encoding="utf-8")
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
+                patch.object(Path, "open", side_effect=open_trace), \
+                patch("route_laya.predict", return_value={"selected": "model", "confidence": 1}), \
+                self.assertRaises(KeyboardInterrupt):
+            with gateway.call("model", "review"):
+                raise KeyboardInterrupt
+
+    def test_router_failure_prevents_backend_request(self):
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
+                patch("route_laya.predict", side_effect=ImportError), \
+                self.assertRaises(transports.UpstreamFailure):
+            import gateway
+            with gateway.call("model", "generate"):
+                self.fail("backend called after unavailable router")

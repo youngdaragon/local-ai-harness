@@ -12,6 +12,14 @@ MODELS = {
     "gemma3:1b": "97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c",
     "qwen3.5:4b": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
 }
+TASK_MODELS = {
+    "gemma4:latest": "dc35e8d9c6061baa6f0fa870975ab6932e2542b579b13ea0f199fa4bb7300c9c",
+    "gemma4:26b-a4b-it-qat": "2dd70431afed94dd3688d790443768c1487ed086b57147ff083851116ae4c4e4",
+    "bonsai-2:27b": "f3c4f42086593225d8be9bb4270658d0e05f5232fb2b5e8faa49ef74d2cc843a",
+    "gemma4:12b": "6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b",
+    "ornith-1.5:9b": "e5df7dcdd8a263994df62d610317e07be0d6af23f96fcbd8543273058fce575e",
+}
+TASK_PAYLOAD_LIMIT = 768 * 1024
 HTTP_LIMIT = 32_768
 
 
@@ -20,7 +28,8 @@ class InputError(Exception):
 
 
 def adapter_env():
-    return {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR", "PATH") if key in os.environ}
+    keys = ("SYSTEMROOT", "WINDIR", "PATH", "HARNESS_LAYA_ROOT", "HARNESS_GATEWAY_TRACES")
+    return {key: os.environ[key] for key in keys if key in os.environ}
 
 
 def strict_json(data):
@@ -105,8 +114,10 @@ def ollama_worker():
     # Parent enforces a wall clock deadline even if the server trickles bytes.
     port = int(sys.argv[1])
     model = sys.argv[2]
-    payload = sys.stdin.buffer.read(4097)
-    if len(payload) > 4096:
+    mode = sys.argv[3] if len(sys.argv) > 3 else None
+    limit = TASK_PAYLOAD_LIMIT if mode else 4096
+    payload = sys.stdin.buffer.read(limit + 1)
+    if len(payload) > limit:
         print('{"failure":"input_limit"}')
         return
     try:
@@ -114,11 +125,22 @@ def ollama_worker():
         models = tags.get("models")
         if not isinstance(models, list):
             raise ValueError("missing models")
-        if not any(isinstance(tag, dict) and tag.get("name") == model
-                   and tag.get("digest") == MODELS[model] for tag in models):
+        digest = ({**MODELS, **TASK_MODELS} if mode else MODELS).get(model)
+        if not digest or not any(isinstance(tag, dict) and tag.get("name") == model
+                                 and tag.get("digest") == digest
+                                 and not tag.get("remote_model") and not tag.get("remote_host")
+                                 for tag in models):
             raise UpstreamFailure("model_unapproved")
-        print("generate", flush=True)
-        print(json.dumps({"generation": local_json("POST", port, "/api/generate", payload)}))
+        import gateway
+        body = strict_json(payload)
+        if not isinstance(body, dict) or body.get("model") != model or mode not in (None, "chat", "generate"):
+            raise UpstreamFailure("model_mismatch")
+        role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
+        endpoint = "/api/chat" if mode == "chat" else "/api/generate"
+        with gateway.call(model, role):
+            print("generate", flush=True)
+            generation = local_json("POST", port, endpoint, payload)
+        print(json.dumps({"generation": generation}))
     except UpstreamFailure as error:
         print(json.dumps({"failure": str(error)}))
     except TimeoutError:
@@ -130,4 +152,6 @@ def ollama_worker():
 
 
 if __name__ == "__main__":
+    # Share exception types with modules importing transports by its canonical name.
+    sys.modules["transports"] = sys.modules[__name__]
     ollama_worker()

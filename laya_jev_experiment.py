@@ -20,6 +20,15 @@ CHOICES = {
 
 
 def ask_jev(request, packet):
+    import gateway
+    try:
+        with gateway.call(JEV_MODEL, "choose experiment execution method"):
+            return _request_jev(request, packet)
+    except gateway.UpstreamFailure as error:
+        return {"failure": str(error), "calls": 0}
+
+
+def _request_jev(request, packet):
     payload = {
         "model": JEV_MODEL,
         "state": json.dumps({"request": request, "completion_criteria": packet["criteria"]}),
@@ -128,7 +137,7 @@ def score(attempt, expected):
 
 
 def profile_laya(output, packet):
-    root = ROOT / ".runs"
+    root = Path(os.environ.get("HARNESS_LAYA_ROOT", ROOT / ".runs"))
     os.environ.update(HF_HOME=str(root / "laya-cache"), HF_HUB_DISABLE_TELEMETRY="1",
                       HF_HUB_DISABLE_IMPLICIT_TOKEN="1", HF_HUB_OFFLINE="1")
     sys.path.insert(0, str(root / "laya"))
@@ -161,6 +170,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--profile-laya", action="store_true", help="only measure offline Laya initialization")
+    parser.add_argument("--use-jev", action="store_true", help="enable Jev comparison and shadow calls")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -177,7 +187,7 @@ def main():
     observations = []
     for index, case in enumerate(cases):
         request = {"format": "kv", "request_id": case["target_request_id"], "log": case["log"]}
-        order = "AB" if index % 2 == 0 else "BA"
+        order = ("AB" if index % 2 == 0 else "BA") if args.use_jev else "A"
         row = {"id": case["id"], "request": request, "packet": packet,
                "laya_candidates": WORKERS, "order": order}
         for arm in order:
@@ -185,7 +195,7 @@ def main():
             save(output / f"{case['id']}.json", row)
             print(case["id"], arm, row[arm]["laya"], row[arm]["assignment"], flush=True)
         observations.append(row)
-    if all(row["B"]["jev"] is None for row in observations):
+    if args.use_jev and all(row["B"]["jev"] is None for row in observations):
         for row in observations:
             shadow = {"id": row["id"], "jev": ask_jev(row["request"], packet)}
             save(output / f"{row['id']}-shadow.json", shadow)
@@ -195,7 +205,7 @@ def main():
     for row in observations:
         correct = expected[row["id"]]
         scores[row["id"]] = {"expected": correct}
-        for arm in "AB":
+        for arm in row["order"]:
             scores[row["id"]][arm] = score(row[arm], correct)
     save(output / "scores.json", scores)
 

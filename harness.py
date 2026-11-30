@@ -219,11 +219,15 @@ def ask_free(config, packet, decision, lines):
         return stage("invalid_config"), False
 
     start = monotonic()
-    with TemporaryDirectory() as directory:
-        exit_reason, data = run_bounded(
-            config["argv"], json.dumps(packet).encode(), FREE_TIMEOUT, FREE_OUTPUT_BYTES,
-            cwd=directory, env=adapter_env(),
-        )
+    import gateway
+    try:
+        with TemporaryDirectory() as directory, gateway.call(config["provider"], "review log outcome"):
+            exit_reason, data = run_bounded(
+                config["argv"], json.dumps(packet).encode(), FREE_TIMEOUT, FREE_OUTPUT_BYTES,
+                cwd=directory, env=adapter_env(),
+            )
+    except gateway.UpstreamFailure as error:
+        return stage(str(error), elapsed(start)) | {"provider": config["provider"]}, False
     metrics = stage(exit_reason, elapsed(start), int(exit_reason != "launch_failure"))
     metrics["provider"] = config["provider"]
     if exit_reason != "0":
@@ -360,8 +364,10 @@ def main():
     import argparse
     from dispatch import add_command, dispatch
 
-    parser = argparse.ArgumentParser(description="Local log outcome harness")
+    parser = argparse.ArgumentParser(description="Local AI task and log outcome harness")
     commands = parser.add_subparsers(dest="command", required=True)
+    import workloads
+    workloads.add_commands(commands)
     add_command(commands)
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
@@ -377,6 +383,8 @@ def main():
     args = parser.parse_args()
 
     try:
+        if hasattr(args, "workload"):
+            return workloads.run(args)
         if args.command == "dispatch":
             return dispatch(args)
         if not 0 < args.ollama_timeout <= 60:

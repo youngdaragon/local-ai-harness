@@ -1,4 +1,5 @@
 import json
+from gateway_fixture_env import setUpModule
 from contextlib import redirect_stdout
 from io import StringIO
 import os
@@ -198,6 +199,24 @@ class Dispatch(unittest.TestCase):
                     (Path(directory) / "job.json").write_text(data)
                     self.assertEqual(self.dispatch(directory, "--resume"),
                                      (1, {"error": "invalid_job"}))
+
+    def test_resume_approved_log_job_created_before_task_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            worker = {"model": "qwen3.5:4b", "exit": "0", "artifact": {
+                "result": {"status": "OK", "evidence_lines": [1], "abstain": False},
+                "needs_review": False,
+            }}
+            saved = {"request": {"request_id": "r", "log": "req=r event=request_end outcome=ok", "format": "kv"},
+                     "criteria": "Use matching request_end records", "status": "approved",
+                     "worker": worker, "workers": [worker["model"]], "worker_history": [worker],
+                     "routing": [{"reason": "laya"}], "reviews": [], "revision": None, "reason": None}
+            path = Path(directory) / "job.json"
+            raw = json.dumps(saved)
+            path.write_text(raw, encoding="utf-8")
+            code, report = self.dispatch(directory, "--resume")
+            self.assertEqual(code, 0)
+            self.assertEqual(report["worker"], worker)
+            self.assertEqual(path.read_text(encoding="utf-8"), raw)
 
     def test_resume_interrupted_worker_uses_remaining_worker(self):
         with tempfile.TemporaryDirectory() as directory:
