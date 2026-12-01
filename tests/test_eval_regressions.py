@@ -92,6 +92,101 @@ class WorkloadRegressions(unittest.TestCase):
                      "환불없이 발주해 주세요", "발주를 차질 없이 진행해 주세요", "발주를 고객 대신 진행해 주세요"):
             self.assertEqual(self.cli(*command, text), (0, {"result": ["buy"], "model_calls": 0}))
 
+    def test_impact_finds_prefixed_static_attributes(self):
+        self.write("settings.json", '{"cache":{"ttl":30}}')
+        self.write("use.py", 'def ttl(self):\n    return self.settings.cache.ttl\n'
+                   'a = self.settings.other.cache.ttl\nb = self.settings.cache.ttl_seconds\n'
+                   'c = self.settings[group].cache.ttl\nd = cfg[group]["cache"]["ttl"]\n'
+                   'e = self.settings . cache . ttl . seconds\nf = service.config.cache.ttl\n')
+        self.write("guide.md", "cache.ttl sets the default\n")
+        self.assertEqual(self.cli("impact", "--root", ".", "--config", "settings.json",
+                                  "--key", "cache.ttl", "--new", "45"), (0, {
+            "result": {"old": 30, "new": 45, "references": {
+                "use.py:2": "return self.settings.cache.ttl",
+                "use.py:8": "f = service.config.cache.ttl",
+                "guide.md:1": "cache.ttl sets the default",
+            }},
+            "model_calls": 0,
+        }))
+
+    def test_impact_quotes_the_physical_python_line_after_form_feed(self):
+        self.write("settings.json", '{"cache":{"ttl":30}}')
+        for newline in ("\n", "\r\n", "\r"):
+            with self.subTest(newline=newline):
+                (self.root / "use.py").write_bytes(newline.join(
+                    ("x = 1", "\f", "def f(cfg):", '    return cfg["cache"]["ttl"]', "")).encode())
+                code, value = self.cli("impact", "--root", ".", "--config", "settings.json",
+                                       "--key", "cache.ttl", "--new", "45")
+                self.assertEqual(code, 0)
+                self.assertEqual(value["result"]["references"], {"use.py:4": 'return cfg["cache"]["ttl"]'})
+
+    def test_assign_routes_failures_and_respects_excluded_topics(self):
+        self.write("rules.json", '{"tech":["login","로그인"],"billing":["refund"],'
+                   '"hardware":["printer"],"ops":["server"]}')
+        command = ("assign", "--rules", "rules.json", "--text")
+        for text, teams in (
+            ("login does not work", ["tech"]),
+            ("Login doesn't work for me.", ["tech"]),
+            ("Login doesn't work as expected.", ["tech"]),
+            ("login isn't responding", ["tech"]),
+            ("로그인이 작동하지 않습니다", ["tech"]),
+            ("I don't need a refund, but login does not work", ["tech"]),
+            ("I don't need a refund and login does not work", ["tech"]),
+            ("Login does not work and no refund is needed", ["tech"]),
+            ("Login does not work and refund is not needed.", ["tech"]),
+            ("Login does not work and refund isn't needed.", ["tech"]),
+            ("Refund isn't needed.", []),
+            ("Login does not work and I need a refund", ["tech", "billing"]),
+            ("I do not want help with login. I need a refund.", ["billing"]),
+            ("I don't need help with login", []),
+            ("Please do not open a refund request.", []),
+            ("Please do not work on login.", []),
+            ("Kindly do not work on login. I need a refund.", ["billing"]),
+            ("For now do not work on login. I need a refund.", ["billing"]),
+            ("No need for login and refund support", []),
+            ("No need for login and refund support and the printer does not work", ["hardware"]),
+            ("No need for login and a refund portal that does not load. The printer does not work.", ["hardware"]),
+            ("No need for login support and the printer and server do not work", ["hardware", "ops"]),
+        ):
+            with self.subTest(text=text):
+                expected = (0, {"result": teams, "model_calls": 0}) if teams else (
+                    2, {"hold": "unsupported_assignment", "model_calls": 0})
+                self.assertEqual(self.cli(*command, text), expected)
+
+    def test_minutes_preserves_delivery_method_in_the_action(self):
+        for action, deadline in (("send the report by email", "Friday"),
+                                 ("send the report by registered mail", "next Friday"),
+                                 ("send the report by email", "Friday as agreed by Legal"),
+                                 ("reduce costs by 10 percent", "Friday"),
+                                 ("review the draft by Jan Lee", "Friday"),
+                                 ("notify the vendor", "end of day")):
+            with self.subTest(action=action, deadline=deadline):
+                transcript = f"Decision: Ship v2. Action: Kim will {action} by {deadline}."
+                self.write("meeting.txt", transcript)
+                self.assertEqual(self.cli("minutes", "--transcript", "meeting.txt"), (0, {
+                    "result": {"transcript": transcript, "decision": "Ship v2", "owner": "Kim",
+                               "action": action, "deadline": deadline},
+                    "model_calls": 0,
+                }))
+        for method in ("email", "hand", "Slack", "post", "Microsoft Teams"):
+            with self.subTest(method=method):
+                self.write("meeting.txt", f"Decision: Ship v2. Action: Kim will send the report by Friday by {method}.")
+                code, value = self.cli("minutes", "--transcript", "meeting.txt")
+                self.assertEqual((code, value["result"]["action"], value["result"]["deadline"], value["model_calls"]),
+                                 (0, f"send the report by {method}", "Friday", 0))
+        for deadline in ("1 December", "30 November", "1 Dec", "Dec 1", "December", "12 noon", "5"):
+            with self.subTest(deadline=deadline):
+                self.write("meeting.txt", f"Decision: Ship v2. Action: Kim will send the report by {deadline} by email.")
+                code, value = self.cli("minutes", "--transcript", "meeting.txt")
+                self.assertEqual((code, value["result"]["action"], value["result"]["deadline"], value["model_calls"]),
+                                 (0, "send the report by email", deadline, 0))
+        for method in ("email", "secure email", "registered post", "email to Finance",
+                       "secure email to the vendor", "internal messaging"):
+            with self.subTest(method=method):
+                self.write("meeting.txt", f"Decision: Ship v2. Action: Kim will send the report by {method}.")
+                self.assertEqual(self.cli("minutes", "--transcript", "meeting.txt"),
+                                 (2, {"hold": "unconfirmed_minutes", "model_calls": 0}))
+
     def test_minutes_holds_denials_and_deferrals_on_structured_path(self):
         for text in ("Decision: do not ship. Action: Pat will not notify by Tuesday.",
                      "Decision: launch postponed. Action: Pat will notify by Tuesday.",
@@ -124,6 +219,76 @@ class WorkloadRegressions(unittest.TestCase):
 
 
 class DocumentRegressions(unittest.TestCase):
+    def test_document_distinguishes_preservation_from_exclusion(self):
+        source = "시행일은 2026-12-01입니다. 보증금은 50,000원입니다."
+        date_only = "Effective date: December 1, 2026."
+        for instruction in ("Translate to English but keep the deposit.",
+                            "Translate to English, but preserve the deposit.",
+                            "Summarize in English and include the deposit.",
+                            "영어로 번역하되 보증금은 유지하세요."):
+            with self.subTest(instruction=instruction):
+                request = {"text": source, "instruction": instruction}
+                self.assertEqual([item["role"] for item in document_task.required_evidence(
+                    request, date_only)[1]], ["deposit"])
+                self.assertEqual(document_task.required_evidence(
+                    request, date_only + " The deposit is KRW 50,000.")[1], [])
+        for instruction in ("Summarize in English, excluding the deposit.",
+                            "보증금은 언급하지 마세요. 영어로 요약",
+                            "보증금은 언급하지 마세요 영어로 요약",
+                            "Summarize without the deposit.",
+                            "Include everything but the deposit."):
+            with self.subTest(instruction=instruction):
+                self.assertEqual(document_task.required_evidence(
+                    {"text": source, "instruction": instruction}, date_only)[1], [])
+        for instruction in ("Keep the effective date but not the deposit.",
+                            "Keep the effective date but do not preserve the deposit.",
+                            "Keep the effective date but do not provide the deposit amount.",
+                            "Summarize in English, excluding the deposit and preserving the effective date.",
+                            "보증금은 언급하지 마시고 시행일을 포함하세요.",
+                            "보증금은 언급하지 마시고, 시행일을 포함하세요.",
+                            "보증금은 빼고, 시행일을 포함하세요."):
+            with self.subTest(instruction=instruction):
+                request = {"text": source, "instruction": instruction}
+                self.assertEqual([item["role"] for item in document_task.required_evidence(
+                    request, "")[1]], ["effective_date"])
+                self.assertEqual(document_task.required_evidence(request, date_only)[1], [])
+
+    def test_document_accepts_dates_that_start_a_policy_or_amount(self):
+        request = {
+            "text": "개정 약관은 2026년 12월 1일부터 시행됩니다. 보증금은 50,000원입니다.",
+            "instruction": "Include the effective date and deposit in the English summary.",
+        }
+        for candidate in ("Starting December 1, 2026, the deposit will be KRW 50,000.",
+                          "From 1 December 2026, the deposit is KRW 50,000.",
+                          "From December 1, 2026 onward, the deposit will be set at KRW 50,000.",
+                          "Effective date and deposit:\nStarting 2026-12-01, the deposit will be KRW 50,000.",
+                          "From 2026-12-01, the revised terms apply. The deposit is KRW 50,000.",
+                          "The deposit will be KRW 50,000 from 2026-12-01.",
+                          "The terms take effect on December 1, 2026. The deposit is KRW 50,000."):
+            with self.subTest(candidate=candidate):
+                self.assertEqual(document_task.required_evidence(request, candidate)[1], [])
+        for candidate in ("The draft circulated on 2026-12-01. The deposit is KRW 50,000.",
+                          "From 2026-12-01 to 2026-12-03, the deposit was KRW 50,000.",
+                          "Starting 2026-12-01, records were archived. The deposit is KRW 50,000.",
+                          "From the 2026-12-01 minutes, the deposit is KRW 50,000.",
+                          "From 2026-12-01, the draft will be circulated. The deposit is KRW 50,000.",
+                          "Starting 2026-12-01, the deposit is KRW 50,000, although the date is pending.",
+                          "Starting 2026-12-01, the deposit is KRW 50,000. The date is pending confirmation.",
+                          "Starting 2026-12-01, the deposit will be KRW 50,000 less than the standard amount.",
+                          "Starting 2026-12-02, the deposit will be KRW 50,000."):
+            with self.subTest(candidate=candidate):
+                self.assertEqual([item["role"] for item in document_task.required_evidence(
+                    request, candidate)[1]], ["effective_date"])
+        separate_dates = {**request, "text": "Effective date: 2026-12-01.\n"
+                          "The deposit is KRW 50,000 beginning 2027-01-01."}
+        self.assertEqual(document_task.required_evidence(
+            separate_dates, "Effective date: 2026-12-01. The deposit is KRW 50,000 from 2027-01-01.")[1], [])
+        contradiction = ("Effective date: 2026-12-01. From 2027-01-01, the revised terms apply. "
+                         "The deposit is KRW 50,000.")
+        self.assertTrue(document_task.numbers_preserved(separate_dates, contradiction))
+        self.assertEqual([item["reason"] for item in document_task.required_evidence(
+            separate_dates, contradiction)[1]], ["conflicting_candidate_value"])
+
     def test_negative_source_evidence_does_not_ground_positive_claim(self):
         for source, rejected, confirmed in (
             ("보증금은 10만원이 아니라 8만원입니다.", "보증금은 10만원입니다.", "보증금은 8만원입니다."),

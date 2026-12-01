@@ -49,16 +49,21 @@ ROLES = {
     "card_reissue_fee": (WON, r"카드\s*재발급\s*수수료|\bcard (?:reissue|replacement) fees?\b"),
     "deductible": (WON, r"자기\s*부담금|\bdeductible\b|self-pay amount"),
 }
-CLAUSE_BREAK = re.compile(r"\n|[;!?]|\.(?=\s+|$)|,(?=\s)(?!\s+but\b)|"
-                          r"\s+(?:and|while|whereas)\s+", re.I)
+SENTENCE_BREAK = re.compile(r"\n|[;!?]|\.(?=\s+|$)")
+CLAUSE_BREAK = re.compile(r",(?=\s)(?!\s+but\b)|\s+(?:and|while|whereas)\s+", re.I)
 FEE_ROLES = {"application_fee", "card_reissue_fee"}
+INCLUDE_ACTION = (r"includ(?:e|ing)|keep(?:ing)?|preserv(?:e|ing)|retain(?:ing)?|"
+                  r"mention|give|cover|write|provide|list")
 OMIT = re.compile(
-    r"\b(?:omit|exclude|without|leave out|skip|except|but|"
-    r"(?:do not|don['’]t) (?:include|mention|list|give))\b", re.I)
-KOREAN_OMIT = re.compile(r"제외|생략|빼고|빼\s*(?:줘|주세요)|말고|언급하지\s*말")
-INSTRUCTION_ACTION = r"(?:(?:do not|don['’]t)\s+)?(?:include|mention|give|cover|write|provide|list|omit|exclude|skip)\b"
+    rf"\b(?:omit(?:ting)?|exclud(?:e|ing)|without|leave out|skip|except|"
+    r"(?:all|anything|everything)\s+but|but\s+not|"
+    rf"(?:do not|don['’]t)\s+(?:{INCLUDE_ACTION}))\b", re.I)
+KOREAN_OMIT = re.compile(r"제외|생략|빼고|빼\s*(?:줘|주세요)|말고|언급하지\s*(?:말|마(?:세요|십시오|시고|라))")
+INSTRUCTION_ACTION = (rf"(?:(?:do not|don['’]t)\s+)?(?:{INCLUDE_ACTION}|"
+                      r"omit(?:ting)?|exclud(?:e|ing)|skip)\b")
 INSTRUCTION_BREAK = re.compile(
-    rf"[\n;!?]|\.(?=\s+|$)|(?<=포함),\s*|(?<=하고)\s+|(?<=하되)\s+|(?<=빼고)\s+|(?<=말고)\s+"
+    rf"[\n;!?]|\.(?=\s+|$)|(?<=포함),\s*|"
+    r"(?:(?<=하고|하되|빼고|말고)|(?<=마시고))(?:,\s*|\s+)"
     rf"|(?:,\s*(?:and\s+)?|\b(?:and|but)\s+)(?={INSTRUCTION_ACTION})", re.I)
 CORRECTION_BREAK = re.compile(r",?\s+but\s+|(?<=아니라)\s*|(?<=아니고)\s*|(?<=아니며)\s*|(?<=아닌)\s*|(?<=이며)\s+", re.I)
 DENIED_WON = re.compile(r"\b(?:not|never)\s+(?:(?:be|exactly)\s+)?KRW\s+[+-]?\d+|"
@@ -66,6 +71,21 @@ DENIED_WON = re.compile(r"\b(?:not|never)\s+(?:(?:be|exactly)\s+)?KRW\s+[+-]?\d+
 PENDING_DATE = r"미정|미확정|잠정|가안|보류|유보|검토\s*중|확정\s*(?:예정|전)|확정(?:되지|하지)\s*않"
 UNCONFIRMED_DATE = re.compile(r"\b(?:not|never|tentative|proposed|pending|tbd|undecided|unconfirmed)\b|"
                               r"아니|아닙|아닌|아님|않|" + PENDING_DATE, re.I)
+ISO_DATE = r"\d{4}-\d{2}-\d{2}\b"
+START_DATE = r"(?:starting(?:\s+on)?|from)\s+"
+ONWARD = r"(?:\s+onwards?)?"
+AMOUNT_ROLE = "|".join(marker for pattern, marker in ROLES.values() if pattern is WON)
+AMOUNT_STATEMENT = (rf"(?:the\s+)?(?:{AMOUNT_ROLE})\s+(?:(?:will|shall)\s+be|is|becomes?)\s+"
+                    r"(?:(?:set at|fixed at|raised to|reduced to)\s+)?KRW [+-]?\d+\b")
+POLICY_STATEMENT = r"(?:the\s+)?(?:(?:new|revised|updated)\s+)?(?:terms|rules|policy)\s+(?:will\s+)?appl(?:y|ies)\b"
+START_DATE_COMMA = re.compile(
+    rf"^([ \t]*(?:[-*]\s+)?{START_DATE}{ISO_DATE}{ONWARD}),[ \t]*(?={AMOUNT_STATEMENT}|{POLICY_STATEMENT})", re.I)
+EFFECTIVE_START = re.compile(
+    rf"^\s*(?:[-*]\s+)?(?:{START_DATE}(?P<leading>{ISO_DATE}){ONWARD}\s+"
+    rf"(?:{AMOUNT_STATEMENT}\s*$|(?P<policy>{POLICY_STATEMENT}))|{AMOUNT_STATEMENT}\s+"
+    rf"{START_DATE}(?P<trailing>{ISO_DATE}){ONWARD}\s*$)", re.I)
+START_DATE_QUALIFIER = re.compile(r"\b(?:date|start|timing)\b", re.I)
+FOLLOWING_DATE_QUALIFIER = re.compile(r"^\s*(?:the|this|that)\s+(?:date|start|timing)\b", re.I)
 
 
 def valid_request(request):
@@ -130,16 +150,33 @@ def roles_in(text):
 def fact_clauses(text):
     text = DATE.sub(lambda match: normalized_value(DATE, match), text)
     text = WON.sub(lambda match: f"KRW {normalized_value(WON, match)}", text)
-    return CLAUSE_BREAK.split(text)
+    sentences = SENTENCE_BREAK.split(text)
+    for index, sentence in enumerate(sentences):
+        clauses = CLAUSE_BREAK.split(START_DATE_COMMA.sub(r"\1 ", sentence))
+        following = sentences[index + 1] if index + 1 < len(sentences) else ""
+        uncertain_start = (any(START_DATE_QUALIFIER.search(clause) and UNCONFIRMED_DATE.search(clause)
+                               for clause in clauses)
+                           or (FOLLOWING_DATE_QUALIFIER.match(following) and UNCONFIRMED_DATE.search(following)))
+        for clause in clauses:
+            yield clause, uncertain_start
 
 
 def role_claims(text, heading_roles=()):
     carry_roles = set()
-    for clause in fact_clauses(text):
+    clauses = list(fact_clauses(text))
+    has_explicit_effective_date = any("effective_date" in roles_in(clause)
+                                      and (DATE.search(clause) or UNCONFIRMED_DATE.search(clause))
+                                      for clause, _ in clauses)
+    for clause, uncertain_start in clauses:
         parts = CORRECTION_BREAK.split(clause)
         for index, part in enumerate(parts):
             continuation = index or re.match(r"\s*(?:it (?:is|will be)\b|실제로)", part, re.I)
             roles = roles_in(part) or (carry_roles if continuation else set()) or heading_roles
+            start = EFFECTIVE_START.match(part)
+            if start and has_explicit_effective_date and not start["policy"]:
+                start = None
+            if start:
+                roles = {*roles, "effective_date"}
             joined = part.rstrip().endswith("이며")
             carry_roles = set(roles) if joined else set()
             tail = parts[index + 1] if joined and index + 1 < len(parts) else ""
@@ -147,11 +184,13 @@ def role_claims(text, heading_roles=()):
             tail_roles = roles_in(tail) if pending_tail else set()
             for role in roles:
                 pattern, _ = ROLES[role]
-                found = values(pattern, part)
+                found = ({start["leading"] or start["trailing"]} if role == "effective_date" and start
+                         else values(pattern, part))
                 if not found:
                     continue
                 peers = {r for r in roles if ROLES[r][0] is pattern}
-                denied = ((UNCONFIRMED_DATE.search(part) or (pending_tail and (not tail_roles or role in tail_roles)))
+                denied = ((UNCONFIRMED_DATE.search(part) or (start and uncertain_start)
+                           or (pending_tail and (not tail_roles or role in tail_roles)))
                           if pattern is DATE
                           else DENIED_WON.search(part))
                 if peers != {role}:
@@ -210,6 +249,7 @@ def required_evidence(request, candidate):
                 source_locations[role] = location
         line_facts = {}
         for role, polarity, found in role_claims(line, heading_roles):
+            source_locations.setdefault(role, location)
             if polarity == "affirmed":
                 line_facts.setdefault(role, set()).update(found)
             elif polarity == "denied":

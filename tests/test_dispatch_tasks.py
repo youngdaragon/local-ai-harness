@@ -241,6 +241,22 @@ class DispatchTasks(unittest.TestCase):
         self.assertIn("transferred 2", review_prompt)
         self.assertIn("preserving both counts", review_prompt)
 
+    def test_document_dispatch_revises_missing_kept_deposit_and_accepts_start_date(self):
+        source = self.directory / "revision.txt"
+        source.write_text("개정 약관은 2026년 12월 1일부터 시행됩니다.\n보증금은 50,000원입니다.", encoding="utf-8")
+        approved = '{"outcome":"approved","reason":"Looks good."}'
+        first = "The revised terms take effect on December 1, 2026."
+        revised = "Starting December 1, 2026, the deposit will be KRW 50,000."
+        calls = self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+                            [first, approved, revised, approved])
+        code, job = self.cli("--task", "document", "--input", str(source), "--prompt",
+                             "Translate to English with the effective date but keep the deposit.")
+        self.assertEqual(code, 0)
+        self.assertEqual([item["role"] for item in job["worker_history"][0].get("unverified", [])], ["deposit"])
+        self.assertEqual(job["receipt"]["result"], revised)
+        self.assertEqual([item["role"] for item in job["receipt"]["evidence"]], ["effective_date", "deposit"])
+        self.assertEqual(len(calls), 4)
+
     def test_approved_blind_summary_still_holds_when_effective_date_is_missing(self):
         source = self.directory / "rental.md"
         source.write_text("# 사내 장비 대여 규정 개정안 (v3)\n\n## 변경 사항\n"
