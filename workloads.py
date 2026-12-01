@@ -360,6 +360,7 @@ def impact(args, metrics):
 def python_references(args, components):
     candidates = matches(args.root, components[-1], args.glob, exclude=args.config)
     paths = {Path(hit.rsplit(":", 1)[0]) for hit in candidates}
+    config_names = {"config", "cfg", "settings", args.config.stem}
     references = {}
     for path in sorted(p for p in paths if p.suffix == ".py"):
         try:
@@ -367,13 +368,19 @@ def python_references(args, components):
             tree = ast.parse(source)
         except (SyntaxError, UnicodeError, RecursionError, InputError):
             continue
-        lines = source.splitlines()
+        lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        attribute_receivers = {node.value for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
         for node in ast.walk(tree):
             keys, item = [], node
             if isinstance(node, ast.Attribute):
                 while isinstance(item, ast.Attribute):
                     keys.append(item.attr)
                     item = item.value
+                # A prefixed path must enter the settings object before the complete key.
+                if (len(keys) > len(components) and isinstance(item, ast.Name) and node not in attribute_receivers
+                        and keys[len(components)] in config_names
+                        and not config_names.intersection(keys[len(components) + 1:] + [item.id])):
+                    keys = keys[:len(components)]
             elif isinstance(node, ast.Subscript):
                 while (isinstance(item, ast.Subscript) and isinstance(item.slice, ast.Constant)
                        and isinstance(item.slice.value, str)):
@@ -384,11 +391,26 @@ def python_references(args, components):
     return references
 
 
+NEGATIVE_AUXILIARY_END = r"(?:\s+not|n['’]t)\b"
+AUXILIARY_NEGATION = rf"\b(?:do|does|did|is|are|was|were){NEGATIVE_AUXILIARY_END}"
+REQUEST_SUBJECT = r"(?:(?!\b(?:and|that|which|who)\b)[^\n;!?,.])+?"
 REQUEST_CLAUSE = re.compile(r"[\n;!?—–]|[.,](?=\s|$)|\s+\b(?:but|however|instead)\b\s*|"
+                            rf"\s+and\s+(?=(?:i|we|please|no|never)\b|"
+                            rf"{REQUEST_SUBJECT}\s+{AUXILIARY_NEGATION}|"
+                            rf"(?:the|both)\s+{REQUEST_SUBJECT}(?:\s+and\s+{REQUEST_SUBJECT})+"
+                            rf"\s+(?:do|are|were){NEGATIVE_AUXILIARY_END})|"
                             r"(?<=말고)\s*|(?<=마시고)\s*|(?<=아니고)\s*|(?<=아니라)\s*|(?<=아닌)\s*|"
                             r"(?<=않고)\s*|(?<=없고)\s*|(?<=없이)\s*|(?<=대신)\s*", re.I)
-NEGATED_REQUEST = re.compile(r"\b(?:no|never|don['’]t|doesn['’]t|not(?!\s+only\b))\b|"
+NEGATED_REQUEST = re.compile(rf"{AUXILIARY_NEGATION}(?!\s+only\b)|"
+                             r"\b(?:no|never|not(?!\s+only\b))\b|"
                              r"말고|하지\s*마|아니|아닙|아닌|아님|않|필요\s*(?:가\s*)?없|불필요|제외", re.I)
+NEGATED_DIRECTIVE = re.compile(
+    r"(?:^|\b(?:i|we|you)\s+)(?:(?:please|kindly|temporarily|for now|for the time being)\s+)*"
+    r"(?:do\s+not|don['’]t)\b", re.I)
+FAILURE_REPORT = re.compile(
+    rf"{AUXILIARY_NEGATION}\s+(?:work|respond|load|connect|open)(?:ing)?\b"
+    r"(?=\s*(?:$|[.,;!?]|(?:and|but|on|in|at|as|for|when|since|after|properly|correctly|anymore)\b))"
+    r"|(?:(?:작동|동작|실행|접속|응답|연결)\s*하지|되지)\s*않", re.I)
 
 
 def supports(quote, terms):
@@ -419,7 +441,9 @@ def assign(args, metrics):
     clauses = ([clause.strip() for clause in REQUEST_CLAUSE.split(args.text) if clause.strip()]
                if split else [args.text])
     positive = [clause for clause in clauses
-                if not NEGATED_REQUEST.search(clause) and not (contrast and contrast.search(clause))]
+                if not NEGATED_DIRECTIVE.search(clause)
+                and not NEGATED_REQUEST.search(FAILURE_REPORT.sub("", clause))
+                and not (contrast and contrast.search(clause))]
     direct = [team for team, terms in rules.items()
               if any(t.casefold() in clause.casefold() for t in terms for clause in positive)]
     if direct:
@@ -487,6 +511,44 @@ UNCONFIRMED_MINUTES = re.compile(
     r"\b(?:not|never|no decision|could|might|may\s+[a-z]+|tentative(?:ly)?|proposed|pending|"
     r"postponed|deferred|on hold|undecided|unconfirmed|tbd|to be (?:decided|confirmed))\b|"
     r"미정|미확정|보류|유보|연기|않|아니|아닙|아님|없음|없습니다|검토\s*중|확정\s*예정", re.I)
+DELIVERY_METHOD = re.compile(
+    r"(?:(?!by\b)[\w-]+\s+)*(?:e-?mail|mail|post|courier|phone|fax|text(?: message)?|"
+    r"hand|portal|chat|messaging|slack|teams)(?:\s+to\s+[\w-]+(?:\s+(?!by\b)[\w-]+)*)?",
+    re.I)
+MONTH_NAME = (r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|"
+              r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?")
+DEADLINE_START = (rf"(?:\d{{4}}-\d{{1,2}}-\d{{1,2}}\b|\d{{1,2}}\s*(?:am|pm)\b|"
+                  rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{MONTH_NAME}|noon|midnight)\b|"
+                  rf"(?:{MONTH_NAME})\s+\d{{1,2}}(?:st|nd|rd|th)?\b|"
+                  r"(?:next|this|the agreed|end of|close of|noon|midnight|today|tomorrow|TBD|"
+                  r"Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b)")
+BY_PHRASE = re.compile(r" by ", re.I)
+DEADLINE_BY = re.compile(rf" by (?={DEADLINE_START})", re.I)
+
+
+def action_deadline(match):
+    action, deadline = match.group(3, 4)
+    first_by = BY_PHRASE.search(deadline)
+    if not first_by:
+        return action, deadline
+    if DELIVERY_METHOD.fullmatch(deadline[:first_by.start()]):
+        separator = first_by
+    elif not re.match(DEADLINE_START, deadline, re.I):
+        separator = DEADLINE_BY.search(deadline)
+    else:
+        separator = None
+    if separator:
+        action = match.string[match.start(3):match.start(4) + separator.start()]
+        deadline = deadline[separator.end():]
+    following_by = BY_PHRASE.search(deadline)
+    if following_by:
+        date_or_time = deadline[:following_by.start()]
+        if ((re.match(DEADLINE_START, date_or_time, re.I)
+             or re.fullmatch(MONTH_NAME, date_or_time, re.I) or date_or_time.isdecimal())
+                and DELIVERY_METHOD.fullmatch(deadline[following_by.end():])):
+            action += deadline[following_by.start():]
+            deadline = date_or_time
+    return action, deadline
 
 
 def minutes(args, metrics):
@@ -520,14 +582,17 @@ def minutes(args, metrics):
                          transcript, re.I)
     fields = ("decision", "owner", "action", "deadline")
     if match:
-        decision, owner, action, deadline = match.groups()
+        decision, owner = match.group(1, 2)
+        action, deadline = action_deadline(match)
         # An explicit negative directive can itself be a confirmed decision.
-        decision = re.sub(r"^do not\s+", "", decision, flags=re.I)
+        confirmed_decision = re.sub(r"^do not\s+", "", decision, flags=re.I)
         # In a check or confirmation, a negative condition can be the action's object.
-        action = re.sub(r"^((?:ensure|verify|confirm|check)\s+.+?\b(?:does|do|did))\s+not\b", r"\1", action, flags=re.I)
-        if any(UNCONFIRMED_MINUTES.search(value) for value in (decision, owner, action, deadline)):
+        confirmed_action = re.sub(
+            r"^((?:ensure|verify|confirm|check)\s+.+?\b(?:does|do|did))\s+not\b", r"\1", action, flags=re.I)
+        if DELIVERY_METHOD.fullmatch(deadline.strip()) or any(
+                UNCONFIRMED_MINUTES.search(value) for value in (confirmed_decision, owner, confirmed_action, deadline)):
             raise Hold("unconfirmed_minutes")
-        return {"transcript": transcript, **dict(zip(fields, match.groups()))}
+        return {"transcript": transcript, **dict(zip(fields, (decision, owner, action, deadline)))}
     if len(transcript.encode()) > 1900:
         raise Hold("evidence_limit")
     prompt = ("Extract the confirmed meeting outcome. Use exact excerpts as values for decision, owner, action "
