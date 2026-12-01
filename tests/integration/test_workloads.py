@@ -6,6 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 import wave
 
+from tests.support import ROOT
+
 
 class WorkloadCLI(unittest.TestCase):
     def test_dedup_details_returns_confirmed_customers_alongside_conflict(self):
@@ -18,7 +20,7 @@ class WorkloadCLI(unittest.TestCase):
             (root / "note.txt").write_text(
                 "C-3302는 법적 이름을 확인 중이니 임의로 하나를 고르지 마세요.", encoding="utf-8")
             process = subprocess.run(
-                [sys.executable, str(Path(__file__).resolve().parents[1] / "harness.py"),
+                [sys.executable, str(ROOT / "harness.py"),
                  "dedup", "--details", "--task-id", "customer-review", "--input", "customers.csv",
                  "--note", "note.txt"], cwd=root, capture_output=True, text=True)
             self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
@@ -97,7 +99,7 @@ class WorkloadCLI(unittest.TestCase):
             ]
             for args, code, expected in cases:
                 with self.subTest(args=args):
-                    result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "harness.py"),
+                    result = subprocess.run([sys.executable, str(ROOT / "harness.py"),
                                              *args.split()], cwd=root, capture_output=True, text=True)
                     self.assertEqual(result.returncode, code, result.stderr)
                     value = json.loads(result.stdout)

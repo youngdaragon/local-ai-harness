@@ -1,6 +1,5 @@
 import base64
 import json
-from gateway_fixture_env import setUpModule
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
@@ -13,6 +12,7 @@ from unittest.mock import patch
 
 from local_ai_harness import cli
 from local_ai_harness.providers.transports import TASK_MODELS
+from tests.support.gateway_fixture_env import setUpModule
 
 
 class DispatchTasks(unittest.TestCase):

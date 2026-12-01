@@ -1,13 +1,12 @@
 import json
-from gateway_fixture_env import setUpModule
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from local_ai_harness import log_analysis as harness
-
-ROOT = Path(__file__).resolve().parents[1]
+from tests.support import ROOT
+from tests.support.gateway_fixture_env import setUpModule
 
 
 class Rules(unittest.TestCase):

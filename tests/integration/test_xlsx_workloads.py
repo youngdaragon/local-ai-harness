@@ -7,13 +7,15 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from tests.support import ROOT
+
 try:
     from openpyxl import Workbook
 except ImportError:
     Workbook = None
 
 
-HARNESS = Path(__file__).resolve().parents[1] / "harness.py"
+HARNESS = ROOT / "harness.py"
 
 
 @unittest.skipIf(Workbook is None, "requires optional openpyxl dependency")
