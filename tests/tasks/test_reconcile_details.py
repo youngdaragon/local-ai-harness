@@ -1,6 +1,4 @@
 """Reconciliation through the bot's normal harness entry point."""
-from contextlib import redirect_stdout
-from io import StringIO
 from importlib.util import find_spec
 import json
 from pathlib import Path
@@ -10,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from local_ai_harness.api import ReconcileRequest, run_workload
 from local_ai_harness.tasks import workloads
 from tests.support import ROOT
 
@@ -28,8 +27,8 @@ class ReconcileDetails(unittest.TestCase):
             book.close()
             payments = root / "actual.csv"
             payments.write_text("id,won,memo\n001,60,\n,4,unknown\n,15,order #001\n")
-            args = SimpleNamespace(workload=workloads.reconcile, details=True, orders=root / "ledger.xlsx",
-                                   orders_sheet="Expected", payments=payments, note=None)
+            args = ReconcileRequest(details=True, orders=root / "ledger.xlsx",
+                                    orders_sheet="Expected", payments=payments)
             before = [path.read_bytes() for path in [args.orders, payments]]
             barrier = Barrier(2, timeout=2)
             read_rows = workloads.rows
@@ -38,10 +37,10 @@ class ReconcileDetails(unittest.TestCase):
                 barrier.wait()
                 return read_rows(*args, **kwargs)
 
-            output = StringIO()
-            with patch("local_ai_harness.tasks.workloads.rows", side_effect=concurrent_read), redirect_stdout(output):
-                self.assertEqual(workloads.run(args), 2)
-            result = json.loads(output.getvalue())
+            with patch("local_ai_harness.tasks.workloads.rows", side_effect=concurrent_read):
+                run = run_workload(request=args)
+            self.assertEqual(run.exit_code, 2)
+            result = run.payload
             self.assertEqual(result["model_calls"], 0)
             self.assertEqual(result["result"]["differences"]["001"], -25)
             self.assertEqual(result["result"]["unassigned"][0]["record"], 2)
@@ -52,12 +51,11 @@ class ReconcileDetails(unittest.TestCase):
     def test_both_bad_files_named(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            args = SimpleNamespace(workload=workloads.reconcile, details=True, orders=root / "missing.csv",
-                                   payments=root / "also-missing.csv", note=None)
-            output = StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(workloads.run(args), 1)
-            errors = json.loads(output.getvalue())["result"]["errors"]
+            args = ReconcileRequest(details=True, orders=root / "missing.csv",
+                                    payments=root / "also-missing.csv")
+            run = run_workload(request=args)
+            self.assertEqual(run.exit_code, 1)
+            errors = run.payload["result"]["errors"]
             self.assertEqual([error["role"] for error in errors], ["orders", "payments"])
 
     def test_all_invalid_amounts_have_record_evidence(self):
@@ -66,12 +64,10 @@ class ReconcileDetails(unittest.TestCase):
             orders, payments = root / "orders.csv", root / "paid.csv"
             orders.write_text("id,won\nA,10\n")
             payments.write_text("id,won\nA,1.5\nA,none\n")
-            args = SimpleNamespace(workload=workloads.reconcile, details=True, orders=orders,
-                                   payments=payments, note=None)
-            output = StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(workloads.run(args), 1)
-            report = json.loads(output.getvalue())["result"]
+            args = ReconcileRequest(details=True, orders=orders, payments=payments)
+            run = run_workload(request=args)
+            self.assertEqual(run.exit_code, 1)
+            report = run.payload["result"]
             self.assertEqual([row["record"] for row in report["errors"]], [1, 2])
             self.assertNotIn("totals", report)
 

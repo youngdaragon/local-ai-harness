@@ -1,7 +1,9 @@
 """File-oriented local workflows. Paths and matching rules come from the caller."""
 import ast
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import csv
+from dataclasses import dataclass
 from datetime import date
 import json
 import os
@@ -14,6 +16,7 @@ import wave
 
 from local_ai_harness.dispatch.task_runner import generate
 from local_ai_harness.providers.transports import InputError, run_bounded, strict_json
+from local_ai_harness.results import RunResult
 
 
 def read(path):
@@ -616,63 +619,85 @@ def minutes(args, metrics):
     raise Hold("unconfirmed_minutes")
 
 
-def add_commands(commands):
-    def command(handler):
-        parser = commands.add_parser(handler.__name__)
-        parser.set_defaults(workload=handler)
-        return parser
-
-    orders = command(reconcile)
-    orders.add_argument("--details", action="store_true", help="include source records and all unassigned payments")
-    orders.add_argument("--orders", required=True, type=Path)
-    orders.add_argument("--payments", required=True, type=Path)
-    orders.add_argument("--orders-sheet", help="worksheet name for XLSX orders")
-    orders.add_argument("--payments-sheet", help="worksheet name for XLSX payments")
-    orders.add_argument("--note", type=Path)
-
-    names = command(dedup)
-    names.add_argument("--details", action="store_true", help="return confirmed customers and unresolved evidence")
-    names.add_argument("--task-id", help="upstream task ID for the detailed result")
-    names.add_argument("--input", required=True, type=Path)
-    names.add_argument("--sheet", help="worksheet name for XLSX input")
-    names.add_argument("--note", type=Path)
-
-    lookup, change = command(search), command(impact)
-    for parser in (lookup, change):
-        parser.add_argument("--root", required=True, type=Path)
-        parser.add_argument("--glob", default="*")
-        parser.add_argument("--related", action="append", default=[])
-    lookup.add_argument("--term", required=True)
-    change.add_argument("--config", required=True, type=Path)
-    change.add_argument("--key", required=True)
-    change.add_argument("--new", required=True)
-
-    assignment = command(assign)
-    assignment.add_argument("--rules", required=True, type=Path)
-    assignment.add_argument("--text", required=True)
-
-    form = command(report)
-    form.add_argument("--input", required=True, type=Path)
-    form.add_argument("--sheet", help="worksheet name for XLSX input")
-    form.add_argument("--period", required=True, help="YYYY-MM to filter a date column, or a whole-table title")
-    form.add_argument("--reason")
-    form.add_argument("--note", type=Path)
-    form.add_argument("--reason-code", action="append")
-
-    meeting = command(minutes)
-    group = meeting.add_mutually_exclusive_group(required=True)
-    group.add_argument("--audio", type=Path)
-    group.add_argument("--transcript", type=Path)
-    meeting.add_argument("--language", default="auto")
-    meeting.add_argument("--transcribe-only", action="store_true")
+@dataclass(frozen=True, kw_only=True)
+class ReconcileRequest:
+    orders: Path
+    payments: Path
+    orders_sheet: str | None = None
+    payments_sheet: str | None = None
+    note: Path | None = None
+    details: bool = False
 
 
-def run(args):
+@dataclass(frozen=True, kw_only=True)
+class DedupRequest:
+    input: Path
+    sheet: str | None = None
+    note: Path | None = None
+    details: bool = False
+    task_id: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SearchRequest:
+    root: Path
+    term: str
+    glob: str = "*"
+    related: Sequence[str] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ImpactRequest:
+    root: Path
+    config: Path
+    key: str
+    new: str
+    glob: str = "*"
+    related: Sequence[str] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class AssignRequest:
+    rules: Path
+    text: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReportRequest:
+    input: Path
+    period: str
+    sheet: str | None = None
+    reason: str | None = None
+    note: Path | None = None
+    reason_code: Sequence[str] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class MinutesRequest:
+    audio: Path | None = None
+    transcript: Path | None = None
+    language: str = "auto"
+    transcribe_only: bool = False
+
+
+WorkloadRequest = (
+    ReconcileRequest | DedupRequest | SearchRequest | ImpactRequest | AssignRequest | ReportRequest | MinutesRequest
+)
+_WORKLOADS = {
+    ReconcileRequest: reconcile, DedupRequest: dedup, SearchRequest: search, ImpactRequest: impact,
+    AssignRequest: assign, ReportRequest: report, MinutesRequest: minutes,
+}
+
+
+def run_workload(*, request: WorkloadRequest) -> RunResult:
+    """Run a structured workload and return its payload, evidence and call count."""
     metrics = {}
     try:
-        result = {"result": args.workload(args, metrics)}
+        if isinstance(request, MinutesRequest) and (request.audio is None) == (request.transcript is None):
+            raise InputError("minutes_requires_one_input")
+        result = {"result": _WORKLOADS[type(request)](request, metrics)}
         code = 0
-        if getattr(args, "details", False):
+        if getattr(request, "details", False):
             report = result["result"]
             if report.get("errors"):
                 code = 1
@@ -682,7 +707,8 @@ def run(args):
         result, code = {"hold": str(error)}, 2
     except (wave.Error, EOFError, csv.Error, ValueError, OSError, InputError) as error:
         result, code = {"error": str(error)}, 1
+    except RecursionError:
+        return RunResult(1, {"error": "unreadable_or_invalid_input"})
     if "evidence" in metrics:
         result["evidence"] = metrics["evidence"]
-    print(json.dumps({**result, "model_calls": metrics.get("calls", 0)}))
-    return code
+    return RunResult(code, {**result, "model_calls": metrics.get("calls", 0)})

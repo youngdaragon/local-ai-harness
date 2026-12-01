@@ -26,6 +26,10 @@ python harness.py --help
 
 [업무별 실행 예시와 선택 기능 설정](docs/usage.md) · [문서 작업의 핸드오프와 회신 형식](docs/dispatch-plan.md#문서-작업-인계와-회신)
 
+## Python에서 호출하기
+
+저장소를 Python 모듈 검색 경로에 두고 `local_ai_harness.api`에서 `analyze_log`, `run_workload`, `dispatch`를 가져옵니다. [Python API 사용법](docs/python-api.md)에서 실행 예와 결과 형식을 확인할 수 있습니다.
+
 ## 코드 읽기
 
 루트의 [`harness.py`](harness.py)에서 시작하세요. 명령 등록은 [`cli.py`](local_ai_harness/cli.py), 로그 판정은 [`log_analysis.py`](local_ai_harness/log_analysis.py)에 있습니다. 작업 배정과 재개는 [`dispatch/`](local_ai_harness/dispatch/), 입력 처리와 업무 규칙은 [`tasks/`](local_ai_harness/tasks/), 모델 연결과 외부 검수는 [`providers/`](local_ai_harness/providers/)에서 확인할 수 있습니다. 예제와 실험은 [`examples/`](examples/)에 있습니다.
