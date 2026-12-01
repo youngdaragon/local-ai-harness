@@ -29,3 +29,5 @@ python harness.py --help
 ## 코드 읽기
 
 루트의 [`harness.py`](harness.py)에서 시작하세요. 명령 등록은 [`cli.py`](local_ai_harness/cli.py), 로그 판정은 [`log_analysis.py`](local_ai_harness/log_analysis.py)에 있습니다. 작업 배정과 재개는 [`dispatch/`](local_ai_harness/dispatch/), 입력 처리와 업무 규칙은 [`tasks/`](local_ai_harness/tasks/), 모델 연결과 외부 검수는 [`providers/`](local_ai_harness/providers/)에서 확인할 수 있습니다. 예제와 실험은 [`examples/`](examples/)에 있습니다.
+
+[테스트](tests/)는 저장소 루트에서 `python -m unittest discover -s tests`로 실행합니다.

@@ -16,9 +16,8 @@ from local_ai_harness.dispatch import runner as dispatch
 from local_ai_harness import cli, log_analysis as harness
 from local_ai_harness.providers import review_opencode
 from local_ai_harness.tasks import workloads
-
-
-ROOT = Path(__file__).resolve().parents[1]
+from tests.support import ROOT, SUPPORT
+from tests.support.gateway_fixture_env import GATEWAY_FIXTURE
 
 
 class WorkloadRegressions(unittest.TestCase):
@@ -355,7 +354,7 @@ class ReviewerRegressions(unittest.TestCase):
                     "local-only", "--reviewers", str(reviewers), "--job", str(root / "job.json")]
             with patch.object(sys, "argv", argv), redirect_stdout(stdout), \
                     patch.object(dispatch, "work", side_effect=work), patch.object(dispatch, "review", side_effect=review), \
-                    patch.dict(os.environ, {"HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}):
+                    patch.dict(os.environ, {"HARNESS_LAYA_ROOT": str(GATEWAY_FIXTURE)}):
                 self.assertEqual(cli.main(), 0)
             self.assertEqual(revisions, [None, "Verify the selected record again."])
             self.assertNotIn("local-only", json.dumps(packets))
@@ -378,7 +377,7 @@ class ReviewerRegressions(unittest.TestCase):
             adapter = root / "adapter.py"
             adapter.write_text(f"import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', {child!r}]).wait()\n")
             with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(root / "traces"),
-                                        "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}), \
+                                        "HARNESS_LAYA_ROOT": str(GATEWAY_FIXTURE)}), \
                     patch.object(dispatch, "REVIEW_TIMEOUT", 1.2):
                 answer = dispatch.review({"provider": "opencode", "argv": [sys.executable, str(adapter)]}, {})
             self.assertEqual(answer["reason"], "timeout")
@@ -404,7 +403,7 @@ with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
 """, encoding="utf-8")
             traces = root / "traces"
             with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(traces),
-                                        "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}):
+                                        "HARNESS_LAYA_ROOT": str(GATEWAY_FIXTURE)}):
                 outcome = dispatch.review({"provider": "opencode", "argv": [sys.executable, str(adapter)]}, {})
             self.assertEqual(outcome["outcome"], "approved")
             events = [json.loads(line) for path in traces.glob("*.jsonl") for line in path.read_text().splitlines()]
@@ -420,7 +419,7 @@ with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
             log = root / "input.log"
             log.write_text("req=test event=request_start\n\nreq=test event=request_end outcome=ok\n", encoding="utf-8")
             reviewers = root / "reviewers.json"
-            adapter = ROOT / "tests/dispatch_reviewer.py"
+            adapter = SUPPORT / "dispatch_reviewer.py"
             reviewers.write_text(json.dumps([{"provider": "opencode",
                                               "argv": [sys.executable, str(adapter), "approved"]}]))
             job = root / "job.json"
@@ -438,7 +437,7 @@ with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
             self.assertEqual(json.loads(stdout.getvalue())["reviews"][0]["reason"], "laya_timeout")
             stdout = StringIO()
             with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(root / "traces"),
-                                        "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}), \
+                                        "HARNESS_LAYA_ROOT": str(GATEWAY_FIXTURE)}), \
                     patch.object(sys, "argv", [*command, "--resume", "--retry-unavailable"]), redirect_stdout(stdout):
                 self.assertEqual(cli.main(), 0)
             self.assertEqual(json.loads(stdout.getvalue())["reviews"][-1]["outcome"], "approved")

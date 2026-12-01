@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from local_ai_harness.tasks import workloads
+from tests.support import ROOT
 
 
 class ReconcileDetails(unittest.TestCase):
@@ -95,7 +96,7 @@ class ReconcileDetails(unittest.TestCase):
             root = Path(tmp)
             (root / "orders.csv").write_text("id,won\nA,20\n")
             (root / "paid.csv").write_text("id,won\nX,7\n")
-            command = [sys.executable, str(Path(__file__).resolve().parents[1] / "harness.py"), "reconcile",
+            command = [sys.executable, str(ROOT / "harness.py"), "reconcile",
                        "--orders", "orders.csv", "--payments", "paid.csv"]
             detailed = subprocess.run([*command, "--details"], cwd=root, capture_output=True, text=True)
             self.assertEqual(detailed.returncode, 2, detailed.stderr)

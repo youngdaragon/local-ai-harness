@@ -1,5 +1,4 @@
 import json
-from gateway_fixture_env import setUpModule
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -7,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from examples import laya_jev_experiment as experiment
+from tests.support.gateway_fixture_env import setUpModule
 
 
 class ExperimentTest(unittest.TestCase):

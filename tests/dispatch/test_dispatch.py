@@ -1,5 +1,4 @@
 import json
-from gateway_fixture_env import setUpModule
 from contextlib import redirect_stdout
 from io import StringIO
 import os
@@ -13,8 +12,8 @@ from unittest.mock import patch
 from local_ai_harness.dispatch import runner as dispatch
 from local_ai_harness import log_analysis as harness
 from local_ai_harness.cli import main as harness_main
-
-ROOT = Path(__file__).resolve().parents[1]
+from tests.support import ROOT, SUPPORT
+from tests.support.gateway_fixture_env import setUpModule
 
 
 class Dispatch(unittest.TestCase):
@@ -136,7 +135,7 @@ class Dispatch(unittest.TestCase):
         path = Path(directory) / "reviewers.json"
         path.write_text(json.dumps([
             {"provider": name, "argv": [sys.executable,
-                                        str(ROOT / "tests/dispatch_reviewer.py"), outcome]}
+                                        str(SUPPORT / "dispatch_reviewer.py"), outcome]}
             for name, outcome in entries
         ]))
         return ("--reviewers", str(path))
