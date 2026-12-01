@@ -28,7 +28,29 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: -r .github/requirements-ci.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "import docx, openpyxl, pypdf"
+      - name: Install ripgrep
+        run: |
+          $release = "ripgrep-15.2.0-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$release.zip"
+          Invoke-WebRequest "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/$release.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne "71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5") {
+            throw "Unexpected ripgrep archive hash"
+          }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP $release >> $env:GITHUB_PATH
       - name: Run unittest suite
-        run: python -m unittest discover -s tests -v
+        run: |
+          rg --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped:
+              sys.exit("CI requires a non-empty unittest run with zero skips.")
+          sys.exit(not result.wasSuccessful())
+          '@ | python -
       - name: Evaluate log fixtures
         run: python harness.py eval
