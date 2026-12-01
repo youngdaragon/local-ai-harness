@@ -463,7 +463,7 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.cli("--resume"), (code, job))
         self.assertEqual(job["receipt"]["task_id"], "dispatch-42")
-        self.assertEqual(job["receipt"]["source"], str(source))
+        self.assertEqual(job["receipt"]["source"], str(source.resolve()))
         self.assertEqual([entry["reason"] for entry in job["receipt"]["unverified"]],
                          ["upstream_claim_unverified", "upstream_quote_mismatch"])
         prompts = [body["messages"][0]["content"] for _, body in calls]
