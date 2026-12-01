@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 
-from transports import InputError, strict_json
+from local_ai_harness.providers.transports import InputError, strict_json
 
 from . import runner
 

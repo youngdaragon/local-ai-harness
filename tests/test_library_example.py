@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import dispatch_tasks
+from local_ai_harness.dispatch import task_runner as dispatch_tasks
 from examples.library import runner
 from examples.library.library import Library
 
@@ -57,7 +57,7 @@ class CandidateGate(unittest.TestCase):
         with TemporaryDirectory() as directory:
             runs = Path(directory)
             with patch.object(runner, "load_suite", return_value=("public prompt", [case])), \
-                    patch("dispatch_tasks.work", return_value=worker) as work, \
+                    patch("local_ai_harness.dispatch.task_runner.work", return_value=worker) as work, \
                     patch.object(runner, "run_bounded", return_value=("0", returned)) as docker:
                 rejected = runner.generate(Path("unused"), runs)
                 self.assertEqual(rejected["score"], {"passed": 0, "total": 1})
@@ -99,7 +99,7 @@ class CandidateGate(unittest.TestCase):
         with TemporaryDirectory() as directory:
             runs = Path(directory)
             with patch.object(runner, "load_suite", return_value=("public prompt", [case])), \
-                    patch("dispatch_tasks.work", return_value=worker), \
+                    patch("local_ai_harness.dispatch.task_runner.work", return_value=worker), \
                     patch.object(runner, "run_bounded", return_value=("0", returned)):
                 report = runner.generate(Path("unused"), runs)
             self.assertEqual(report["score"], {"passed": 1, "total": 1})
@@ -112,7 +112,7 @@ class CandidateGate(unittest.TestCase):
         answer = {"generation": {"model": model, "done_reason": "length", "prompt_eval_count": 8,
                                  "eval_count": 1536}}
         metrics = {}
-        with patch("dispatch_tasks.run_bounded", return_value=("0", b"generate\n" + json.dumps(answer).encode())):
+        with patch("local_ai_harness.dispatch.task_runner.run_bounded", return_value=("0", b"generate\n" + json.dumps(answer).encode())):
             result = dispatch_tasks.work({"task": "codegen", "text": "Write a function."},
                                          dispatch_tasks.CRITERIA["codegen"], None, model, 11434,
                                          codegen_metrics=metrics)

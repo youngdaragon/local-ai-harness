@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from translate_task import CRITERIA, WORKERS, instructions, valid_request
+from local_ai_harness.tasks.translate_task import CRITERIA, WORKERS, instructions, valid_request
 
 
 class TranslateTaskTests(unittest.TestCase):

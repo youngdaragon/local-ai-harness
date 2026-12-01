@@ -2,7 +2,7 @@
 import json
 import sys
 
-import harness
+from local_ai_harness.cli import main
 
 
 if __name__ == "__main__":
@@ -13,4 +13,4 @@ if __name__ == "__main__":
         "run", "--request-id", packet["request_id"], "--format", packet["format"],
         "--log", "input.log", "--records", "records", "--model", packet["model"],
     ]
-    sys.exit(harness.main())
+    sys.exit(main())

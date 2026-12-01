@@ -11,11 +11,11 @@ from time import monotonic
 import unittest
 from unittest.mock import patch
 
-import document_task
-import dispatch
-import harness
-import review_opencode
-import workloads
+from local_ai_harness.tasks import document_task
+from local_ai_harness.dispatch import runner as dispatch
+from local_ai_harness import cli, log_analysis as harness
+from local_ai_harness.providers import review_opencode
+from local_ai_harness.tasks import workloads
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -356,14 +356,14 @@ class ReviewerRegressions(unittest.TestCase):
             with patch.object(sys, "argv", argv), redirect_stdout(stdout), \
                     patch.object(dispatch, "work", side_effect=work), patch.object(dispatch, "review", side_effect=review), \
                     patch.dict(os.environ, {"HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}):
-                self.assertEqual(harness.main(), 0)
+                self.assertEqual(cli.main(), 0)
             self.assertEqual(revisions, [None, "Verify the selected record again."])
             self.assertNotIn("local-only", json.dumps(packets))
             self.assertEqual(json.loads(stdout.getvalue())["worker"]["artifact"]["result"]["evidence_lines"], [1])
 
     def test_expired_transport_does_not_start_a_process(self):
-        from transports import run_bounded
-        with patch("transports.subprocess.Popen", side_effect=AssertionError("expired launch")) as launch:
+        from local_ai_harness.providers.transports import run_bounded
+        with patch("local_ai_harness.providers.transports.subprocess.Popen", side_effect=AssertionError("expired launch")) as launch:
             self.assertEqual(run_bounded(["unused"], b"", -0.01, 128), ("timeout", b""))
             launch.assert_not_called()
 
@@ -395,7 +395,7 @@ class ReviewerRegressions(unittest.TestCase):
 import json, sys
 from unittest.mock import patch
 sys.path.insert(0, {str(ROOT)!r})
-import review_opencode as adapter
+from local_ai_harness.providers import review_opencode as adapter
 tag = {{'name': adapter.LOCAL_MODEL, 'digest': adapter.LOCAL_DIGEST}}
 reply = json.dumps({{'type': 'text', 'part': {{'text': '{{\"outcome\":\"approved\"}}'}}}}).encode()
 with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
@@ -433,14 +433,14 @@ with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
                     patch.object(sys, "argv", [*command, "--log", str(log), "--request-id", "test"]), \
                     redirect_stdout(stdout):
                 start = monotonic()
-                self.assertEqual(harness.main(), 2)
+                self.assertEqual(cli.main(), 2)
                 self.assertLess(monotonic() - start, 2)
             self.assertEqual(json.loads(stdout.getvalue())["reviews"][0]["reason"], "laya_timeout")
             stdout = StringIO()
             with patch.dict(os.environ, {"HARNESS_GATEWAY_TRACES": str(root / "traces"),
                                         "HARNESS_LAYA_ROOT": str(ROOT / "tests/gateway_fixture")}), \
                     patch.object(sys, "argv", [*command, "--resume", "--retry-unavailable"]), redirect_stdout(stdout):
-                self.assertEqual(harness.main(), 0)
+                self.assertEqual(cli.main(), 0)
             self.assertEqual(json.loads(stdout.getvalue())["reviews"][-1]["outcome"], "approved")
 
     def test_local_opencode_tag_with_remote_metadata_is_disallowed(self):

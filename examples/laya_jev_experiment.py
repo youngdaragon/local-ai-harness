@@ -7,9 +7,10 @@ from pathlib import Path
 import sys
 from time import monotonic
 
-from dispatch import CRITERIA, WORKERS, select_worker, work
-from harness import ROOT, ask_ollama, assess, elapsed, review_packet, scan
-from transports import strict_json
+from local_ai_harness.dispatch.runner import CRITERIA, WORKERS, select_worker, work
+from local_ai_harness.log_analysis import ask_ollama, assess, elapsed, review_packet, scan
+from local_ai_harness.paths import ROOT
+from local_ai_harness.providers.transports import strict_json
 
 
 JEV_MODEL = "jev-1.13-free"
@@ -20,7 +21,7 @@ CHOICES = {
 
 
 def ask_jev(request, packet):
-    import gateway
+    from local_ai_harness.providers import gateway
     try:
         with gateway.call(JEV_MODEL, "choose experiment execution method"):
             return _request_jev(request, packet)

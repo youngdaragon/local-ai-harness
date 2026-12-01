@@ -10,8 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import dispatch
-import harness
+from local_ai_harness.dispatch import runner as dispatch
+from local_ai_harness import log_analysis as harness
+from local_ai_harness.cli import main as harness_main
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,7 +51,7 @@ class Dispatch(unittest.TestCase):
                 workers = []
 
                 def route_or_run(command, *args, **kwargs):
-                    if Path(command[1]).name == "route_laya.py":
+                    if "local_ai_harness.providers.route_laya" in command:
                         if scenario == "laya_error":
                             return "timeout", {}, 1
                         model = next(iter(args[0]["candidates"]))
@@ -62,7 +63,7 @@ class Dispatch(unittest.TestCase):
                     stdout = StringIO()
                     with patch.object(sys, "argv", ["harness.py", "dispatch", "--job",
                                                     str(job_path), *args]), redirect_stdout(stdout):
-                        self.assertEqual(harness.main(), 2)
+                        self.assertEqual(harness_main(), 2)
                     return json.loads(stdout.getvalue())
 
                 choice = "local_model" if scenario == "local_failure" else scenario
@@ -83,7 +84,7 @@ class Dispatch(unittest.TestCase):
                                                             "local_model": int(choice != "rules")}}},
                 }
                 with patch.object(dispatch, "invoke", side_effect=route_or_run), \
-                        patch("route_jev.HTTPSConnection") as https, \
+                        patch("local_ai_harness.providers.route_jev.HTTPSConnection") as https, \
                         patch.object(harness, "ask_ollama", side_effect=verify_with_ollama) as ollama:
                     connection = https.return_value.__enter__.return_value
                     response = connection.getresponse.return_value

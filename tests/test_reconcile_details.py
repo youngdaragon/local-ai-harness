@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-import workloads
+from local_ai_harness.tasks import workloads
 
 
 class ReconcileDetails(unittest.TestCase):
@@ -38,7 +38,7 @@ class ReconcileDetails(unittest.TestCase):
                 return read_rows(*args, **kwargs)
 
             output = StringIO()
-            with patch("workloads.rows", side_effect=concurrent_read), redirect_stdout(output):
+            with patch("local_ai_harness.tasks.workloads.rows", side_effect=concurrent_read), redirect_stdout(output):
                 self.assertEqual(workloads.run(args), 2)
             result = json.loads(output.getvalue())
             self.assertEqual(result["model_calls"], 0)
@@ -82,7 +82,7 @@ class ReconcileDetails(unittest.TestCase):
             payments.write_text("id,won,memo\n,1,A or B\n,2,A or B\nA,3,\n")
             note.write_text("A or B")
             args = SimpleNamespace(details=True, orders=orders, payments=payments, note=note)
-            with patch("workloads.choose", side_effect=workloads.Hold("unsupported_answer")) as choose:
+            with patch("local_ai_harness.tasks.workloads.choose", side_effect=workloads.Hold("unsupported_answer")) as choose:
                 report = workloads.reconcile(args, {})
             choose.assert_called_once()
             self.assertEqual([row["won"] for row in report["unassigned"]], [1, 2])
@@ -95,7 +95,7 @@ class ReconcileDetails(unittest.TestCase):
             root = Path(tmp)
             (root / "orders.csv").write_text("id,won\nA,20\n")
             (root / "paid.csv").write_text("id,won\nX,7\n")
-            command = [sys.executable, str(Path(workloads.__file__).with_name("harness.py")), "reconcile",
+            command = [sys.executable, str(Path(__file__).resolve().parents[1] / "harness.py"), "reconcile",
                        "--orders", "orders.csv", "--payments", "paid.csv"]
             detailed = subprocess.run([*command, "--details"], cwd=root, capture_output=True, text=True)
             self.assertEqual(detailed.returncode, 2, detailed.stderr)
@@ -119,7 +119,7 @@ class ReconcileDetails(unittest.TestCase):
             self.assertNotIn("record", report["errors"][0])
             self.assertEqual(len(report["unassigned"]), 2)
             note.write_text("Match A.")
-            with patch("workloads.choose", return_value=("A", "Match A.")):
+            with patch("local_ai_harness.tasks.workloads.choose", return_value=("A", "Match A.")):
                 report = workloads.reconcile(args, {})
             self.assertEqual(report["payments"]["A"], [{"record": 1, "won": 7, "field": "note", "basis": "Match A."}])
 

@@ -2,12 +2,12 @@
 from datetime import date
 from io import BytesIO
 import json
-from pathlib import Path
 import re
 import sys
 from zipfile import ZipFile
 
-from transports import InputError, run_bounded, strict_json
+from local_ai_harness.paths import module_command
+from local_ai_harness.providers.transports import InputError, run_bounded, strict_json
 
 TEXT_BYTES = 2048
 CONTAINER_BYTES = 1024 * 1024
@@ -336,7 +336,7 @@ def read_document(path):
         except UnicodeError as error:
             raise InputError("invalid_document") from error
 
-    command = [sys.executable, "-B", str(Path(__file__).resolve()), extension]
+    command = module_command("local_ai_harness.tasks.document_task", extension)
     exit_reason, output = run_bounded(command, data, 15, 16384)
     if exit_reason != "0":
         raise InputError("document_parse_" + exit_reason)

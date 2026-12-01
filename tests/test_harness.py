@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import harness
+from local_ai_harness import log_analysis as harness
 
 ROOT = Path(__file__).resolve().parents[1]
 

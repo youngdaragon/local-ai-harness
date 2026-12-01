@@ -4,16 +4,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-import transports
+from local_ai_harness.providers import transports
 
 
 class RequiredGateway(unittest.TestCase):
     def test_valid_prediction_records_worker_choice_and_fallback_distinctly(self):
-        import gateway
+        from local_ai_harness.providers import gateway
         for selected, confidence, policy in (("model", .9, "laya"), ("hold", .8, "evaluated_fallback")):
             with self.subTest(selected=selected), TemporaryDirectory() as tmp, \
                     patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
-                    patch("gateway.run_bounded", return_value=("0", json.dumps({
+                    patch("local_ai_harness.providers.gateway.run_bounded", return_value=("0", json.dumps({
                         "selected": selected, "confidence": confidence}).encode())) as predict:
                 with gateway.call("model", "review", timeout=10):
                     pass
@@ -24,7 +24,7 @@ class RequiredGateway(unittest.TestCase):
                 predict.assert_called_once()
 
     def test_trace_path_failure_is_reported_before_inference(self):
-        import gateway
+        from local_ai_harness.providers import gateway
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "occupied"
             path.touch()
@@ -34,7 +34,7 @@ class RequiredGateway(unittest.TestCase):
                     self.fail("called without recording route")
 
     def test_failed_trace_cannot_mask_backend_interrupt(self):
-        import gateway
+        from local_ai_harness.providers import gateway
         from io import BufferedWriter, RawIOBase, TextIOWrapper
 
         class FullDisk(RawIOBase):
@@ -59,8 +59,8 @@ class RequiredGateway(unittest.TestCase):
 
     def test_router_failure_prevents_backend_request(self):
         with TemporaryDirectory() as tmp, patch.dict("os.environ", {"HARNESS_GATEWAY_TRACES": tmp}), \
-                patch("gateway.run_bounded", return_value=("1", b"")), \
+                patch("local_ai_harness.providers.gateway.run_bounded", return_value=("1", b"")), \
                 self.assertRaises(transports.UpstreamFailure):
-            import gateway
+            from local_ai_harness.providers import gateway
             with gateway.call("model", "generate", timeout=10):
                 self.fail("backend called after unavailable router")

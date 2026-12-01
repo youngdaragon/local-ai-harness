@@ -2,7 +2,7 @@
 import re
 from sys import version_info
 
-from transports import InputError
+from local_ai_harness.providers.transports import InputError
 
 
 CRITERIA = "Return a complete Python 3.11 module that meets the specification. Return source only."

@@ -4,7 +4,7 @@ from io import BytesIO
 from xml.etree.ElementTree import iterparse
 from zipfile import BadZipFile, ZipFile
 
-from transports import InputError
+from local_ai_harness.providers.transports import InputError
 
 
 MAX_FILE_BYTES = 1024 * 1024

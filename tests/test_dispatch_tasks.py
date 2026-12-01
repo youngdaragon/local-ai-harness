@@ -11,8 +11,8 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-import harness
-from transports import TASK_MODELS
+from local_ai_harness import cli
+from local_ai_harness.providers.transports import TASK_MODELS
 
 
 class DispatchTasks(unittest.TestCase):
@@ -25,8 +25,8 @@ class DispatchTasks(unittest.TestCase):
         output = StringIO()
         argv = ["harness.py", "dispatch", "--job", str(self.directory / "job.json"), *args]
         with patch.object(sys, "argv", argv), redirect_stdout(output), \
-                patch("dispatch.invoke", return_value=route):
-            code = harness.main()
+                patch("local_ai_harness.dispatch.runner.invoke", return_value=route):
+            code = cli.main()
         return code, json.loads(output.getvalue())
 
     def ollama(self, model_names, replies, *, remote=()):
@@ -69,7 +69,7 @@ class DispatchTasks(unittest.TestCase):
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        port_patch = patch("dispatch.OLLAMA_PORT", server.server_port)
+        port_patch = patch("local_ai_harness.dispatch.runner.OLLAMA_PORT", server.server_port)
         port_patch.start()
         self.addCleanup(port_patch.stop)
         return calls
@@ -85,7 +85,7 @@ class DispatchTasks(unittest.TestCase):
              '{"outcome":"approved","reason":"Preserves the prohibition."}'],
         )
         selected = "gemma4:26b-a4b-it-qat"
-        with patch("dispatch.ask_jev") as jev:
+        with patch("local_ai_harness.dispatch.runner.ask_jev") as jev:
             code, job = self.cli(*args, route=("0", {"selected": selected, "confidence": 0.9}, 1))
             self.assertEqual(self.cli("--resume"), (code, job))
             jev.assert_not_called()
@@ -180,7 +180,7 @@ class DispatchTasks(unittest.TestCase):
         source = self.directory / "spec.txt"
         source.write_text("Define answer() returning 42.", encoding="utf-8")
         calls = self.ollama(("ornith-1.5:9b",), ["def answer():\n    return 42"])
-        with patch("codegen.version_info", (3, 12, 0)):
+        with patch("local_ai_harness.tasks.codegen.version_info", (3, 12, 0)):
             self.assertEqual(self.cli("--task", "codegen", "--input", str(source)),
                              (1, {"error": "python_3_11_required"}))
         self.assertFalse((self.directory / "job.json").exists())
@@ -200,7 +200,7 @@ class DispatchTasks(unittest.TestCase):
         source = self.directory / "input.txt"
         source.write_text("Local only.", encoding="utf-8")
         calls = self.ollama(("gemma4:latest",), [], remote=("gemma4:latest",))
-        with patch("dispatch.ask_jev") as jev:
+        with patch("local_ai_harness.dispatch.runner.ask_jev") as jev:
             code, held = self.cli("--task", "translate", "--input", str(source), "--source-language",
                                   "English", "--target-language", "French")
             jev.assert_not_called()
@@ -279,7 +279,7 @@ class DispatchTasks(unittest.TestCase):
         self.assertIsNone(job["receipt"]["result"])
 
     def test_document_gate_accepts_role_preserving_date_and_currency_variation(self):
-        from document_task import numbers_preserved, required_evidence
+        from local_ai_harness.tasks.document_task import numbers_preserved, required_evidence
         request = {"text": "# Policy revision\nDraft circulation date: 2028-02-03\n"
                    "Effective date: 2028년 3월 6일\n등록 마감일: 2028년 3월 1일\n"
                    "보증금: 80,000원\n수수료: 15,000원",
@@ -328,7 +328,7 @@ class DispatchTasks(unittest.TestCase):
         ])
 
     def test_document_gate_respects_exclusions_and_korean_date_paraphrase(self):
-        from document_task import required_evidence
+        from local_ai_harness.tasks.document_task import required_evidence
         request = {"text": "# 개정안\n## 시행일\n2027년 1월 4일부터 적용\n수수료: 800원",
                    "instruction": "Summarize the effective date; omit the fee. Write in Korean."}
         evidence, missing = required_evidence(request, "개정안은 2027년 1월 4일부터 시행됩니다.")
@@ -342,14 +342,14 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual(required_evidence(request, "")[1], [])
 
     def test_document_gate_keeps_specific_fees_in_their_own_roles(self):
-        from document_task import required_evidence
+        from local_ai_harness.tasks.document_task import required_evidence
         request = {"text": "Application fee: 100 won\nCard reissue fee: 200 won",
                    "instruction": "Include the application fee and card reissue fee."}
         swapped = "Application fee: 200 won. Card reissue fee: 100 won."
         self.assertEqual([entry["line"] for entry in required_evidence(request, swapped)[1]], [1, 2])
 
     def test_document_gate_accepts_spaced_dates_and_korean_currency_magnitudes(self):
-        from document_task import numbers_preserved, required_evidence
+        from local_ai_harness.tasks.document_task import numbers_preserved, required_evidence
         request = {"text": "시행일: 2028년 3월 6일\n보증금: 80,000원",
                    "instruction": "Include the effective date and deposit."}
         output = "시행일: 2028. 3. 6. 보증금: 8만 원"
@@ -357,7 +357,7 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual(required_evidence(request, output)[1], [])
 
     def test_document_inclusion_and_exclusion_are_scoped_to_each_instruction(self):
-        from document_task import required_evidence
+        from local_ai_harness.tasks.document_task import required_evidence
         request = {"text": "보증금: 80,000원\n수수료: 15,000원"}
         for instruction in ("Include the deposit but omit the fee.",
                             "보증금은 포함하고 수수료는 제외해 요약",
@@ -377,7 +377,7 @@ class DispatchTasks(unittest.TestCase):
                                            "Deposit: 80,000 won.")[1], [])
 
     def test_document_gate_distinguishes_denied_values_from_limitations_on_refunds(self):
-        from document_task import required_evidence
+        from local_ai_harness.tasks.document_task import required_evidence
         request = {"text": "수수료: 15,000원\n보증금은 환급 불가이며 80,000원",
                    "instruction": "Give the fee and deposit."}
         for clause in ("The fee is not 15,000 won.", "수수료는 15,000원이 아닙니다."):
@@ -386,17 +386,17 @@ class DispatchTasks(unittest.TestCase):
                 self.assertEqual([r["line"] for r in required_evidence(request, candidate)[1]], [1])
 
     def test_document_gate_general_fee_covers_generic_and_specific_source_roles(self):
-        from document_task import required_evidence
+        from local_ai_harness.tasks.document_task import required_evidence
         request = {"text": "신청 수수료: 100원\n수수료: 800원", "instruction": "Include the fees."}
         self.assertEqual([r["line"] for r in required_evidence(request, "Application fee: 100 won.")[1]], [2])
 
     def test_document_numeric_guard_distinguishes_date_parts_from_counts(self):
-        from document_task import numbers_preserved
+        from local_ai_harness.tasks.document_task import numbers_preserved
         request = {"text": "시행일: 2027년 1월 4일", "instruction": "Summarize."}
         self.assertFalse(numbers_preserved(request, "2027년 1월 4일 시행, 4명 검토"))
 
     def test_document_gate_cites_source_when_required_value_is_undetermined(self):
-        from document_task import required_evidence
+        from local_ai_harness.tasks.document_task import required_evidence
         request = {"text": "Effective date: TBD", "instruction": "Include the effective date."}
         _, missing = required_evidence(request, "Effective January 4, 2027.")
         self.assertEqual(missing, [{"role": "effective_date", "line": 1, "quote": "Effective date: TBD",

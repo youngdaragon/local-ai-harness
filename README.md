@@ -25,3 +25,7 @@ python harness.py --help
 로그 한 건을 확인하려면 `python harness.py run --request-id ID --log FILE`을 실행하세요. 결과는 JSON으로 반환합니다. 종료 코드 `0`은 완료, `2`는 검토 필요, `1`은 오류입니다. 실행 기록과 입력 원문은 기본적으로 `.runs/`에 저장됩니다.
 
 [업무별 실행 예시와 선택 기능 설정](docs/usage.md) · [문서 작업의 핸드오프와 회신 형식](docs/dispatch-plan.md#문서-작업-인계와-회신)
+
+## 코드 읽기
+
+루트의 [`harness.py`](harness.py)에서 시작하세요. 명령 등록은 [`cli.py`](local_ai_harness/cli.py), 로그 판정은 [`log_analysis.py`](local_ai_harness/log_analysis.py)에 있습니다. 작업 배정과 재개는 [`dispatch/`](local_ai_harness/dispatch/), 입력 처리와 업무 규칙은 [`tasks/`](local_ai_harness/tasks/), 모델 연결과 외부 검수는 [`providers/`](local_ai_harness/providers/)에서 확인할 수 있습니다. 예제와 실험은 [`examples/`](examples/)에 있습니다.

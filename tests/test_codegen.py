@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-import codegen
-from transports import InputError
+from local_ai_harness.tasks import codegen
+from local_ai_harness.providers.transports import InputError
 
 
 class PythonCodegen(unittest.TestCase):
@@ -32,6 +32,6 @@ class PythonCodegen(unittest.TestCase):
         self.assertIsNone(codegen.normalize_source('f"{"new in 3.12"}"'))
 
     def test_requires_a_python_311_interpreter(self):
-        with patch("codegen.version_info", (3, 14)):
+        with patch("local_ai_harness.tasks.codegen.version_info", (3, 14)):
             with self.assertRaisesRegex(InputError, "python_3_11_required"):
                 codegen.normalize_source("type Alias = int")
