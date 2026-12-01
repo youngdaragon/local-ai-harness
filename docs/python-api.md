@@ -68,6 +68,33 @@ print(run.status, run.payload.get("result"), run.payload["model_calls"])
 
 업무별 결과는 `payload["result"]`, 단일 보류 사유는 `payload["hold"]`에서 확인합니다. 모델 호출 수는 `payload["model_calls"]`에, 보충 근거는 업무에 따라 `payload["evidence"]` 또는 `payload["result"]` 안에 담깁니다. 상세 대조의 미배정 입금과 상세 고객 확인의 미확인 이름은 근거를 포함해 `hold`를 반환합니다. CSV·XLSX 열, 검색 규칙, 음성 입력 요건은 [업무별 사용법](usage.md)을 참고하세요.
 
+### 주문·입금 상세 결과
+
+`ReconcileRequest(details=True)`의 `payload["result"]`에서 다음 필드를 읽습니다. `record`는 머리글을 제외한 각 입력 표의 데이터 레코드를 1부터 센 번호입니다.
+
+| 필드 | 값 |
+|---|---|
+| `sources` | `orders`와 `payments`의 `file`(경로 문자열), `sheet`(지정한 시트 이름 또는 `None`). 정정 메모를 지정하면 `note`에 `file`이 있습니다. |
+| `orders` | 주문 ID별 주문 근거 `{"record": 1, "won": 10000}` |
+| `payments` | 주문 ID별 배정 입금 근거 목록. 항목마다 `record`, `won`, 배정에 사용한 `field`와 `basis`가 있습니다. 배정 입금이 없는 주문의 키는 생략됩니다. |
+| `differences` | 차액이 0이 아닌 주문 ID별 원 단위 정수. 차액은 배정 입금 합계에서 주문 금액을 뺀 값입니다. |
+| `unassigned` | 미배정 입금 목록. 항목마다 `record`, `won`, 원본의 `id`와 `memo`(없으면 빈 문자열), `reason`이 있습니다. 예를 들어 미등록 ID의 사유는 `unknown_order_id`입니다. |
+| `totals` | 원 단위 합계 `ordered`(주문), `received`(전체 입금), `assigned`(배정 입금), `unassigned`(미배정 입금). 대조가 계산되면 반환됩니다. |
+| `errors` | 상세 오류 목록. 입력 오류는 `role`, `record`(파일 전체 오류이면 `None`), `error`로, 정정 메모 오류는 `role="note"`, `payment_record`, `error`로 기록합니다. 정정 메모 오류가 난 입금은 `unassigned`에도 포함됩니다. |
+
+미배정 입금으로 `hold`가 된 경우 `result["unassigned"]`에서 항목별 사유를 읽습니다. 주문별 차액은 현재 배정분 기준이며 미배정 입금의 귀속을 확인한 뒤 달라질 수 있습니다. 상세 결과가 있으면 그 안의 `errors`를 확인합니다. 정정 메모 오류가 있어 `error`인 경우에도 계산된 차액과 합계가 있을 수 있습니다. 상세 결과 생성 자체가 실패한 경우에는 `payload["error"]`에서 사유를 확인합니다.
+
+```python
+result = run.payload.get("result", {})
+if "totals" in result:
+    zero_balance_count = len(result["orders"].keys() - result["differences"].keys())
+    print("차액 0원 주문 수", zero_balance_count)
+    for order_id, difference in result["differences"].items():
+        order = result["orders"][order_id]
+        assigned = result["payments"].get(order_id, [])
+        print(order_id, order["record"], [row["record"] for row in assigned], difference)
+```
+
 ## Dispatch 생성과 재개
 
 모든 호출에 `job=Path(...)`를 지정합니다. 새 작업의 입력은 다음과 같습니다.
