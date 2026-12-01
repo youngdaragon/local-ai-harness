@@ -1,4 +1,5 @@
 """Durable, bounded dispatch for local tasks."""
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import sqlite3
@@ -11,6 +12,7 @@ from local_ai_harness.paths import module_command
 from local_ai_harness.providers.route_laya import resolve_worker
 from local_ai_harness.providers.route_jev import ask_jev, execute_choice
 from local_ai_harness.providers.transports import InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.results import RunResult
 from local_ai_harness.tasks import codegen, document_task
 
 WORKERS = {
@@ -25,27 +27,6 @@ CRITERIA = (
     "all matching evidence line numbers in order, and whether the result abstained. "
     "A CLI error or needs_review requires revision."
 )
-
-
-def add_command(commands):
-    parser = commands.add_parser("dispatch", help="dispatch and review a local task")
-    parser.add_argument("--job", required=True, type=Path)
-    parser.add_argument("--task", choices=dispatch_tasks.WORKERS)
-    parser.add_argument("--input", type=Path)
-    parser.add_argument("--source-language")
-    parser.add_argument("--target-language")
-    parser.add_argument("--prompt", help="question for an image or instruction for a document")
-    parser.add_argument("--task-id", help="upstream task ID for a new document dispatch")
-    parser.add_argument("--handoff", type=Path, help="advisory source observations for a new document dispatch")
-    parser.add_argument("--request-id")
-    parser.add_argument("--log", type=Path)
-    parser.add_argument("--format", choices=("kv", "jsonl"))
-    parser.add_argument("--reviewers", type=Path, help="ordered list of verified free adapters")
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--use-jev", action="store_true",
-                        help="allow one free Jev routing request on low Laya confidence")
-    parser.add_argument("--retry-unavailable", action="store_true",
-                        help="on resume, allow one retry of a previously unavailable reviewer")
 
 
 def write_job(path, job):
@@ -114,18 +95,18 @@ def document_handoff_valid(handoff):
                     for item in handoff["observations"]))
 
 
-def document_handoff(args, path):
+def document_handoff(input_path, handoff_path, task_id):
     notes = {"actor": "harness", "description": "Read the original and extract text when needed.",
              "observations": []}
-    if args.handoff is not None:
+    if handoff_path is not None:
         try:
-            notes = strict_json(read_local(args.handoff, 8192))
+            notes = strict_json(read_local(handoff_path, 8192))
         except (UnicodeError, ValueError, RecursionError) as error:
             raise InputError("invalid_handoff") from error
         if not isinstance(notes, dict) or notes.keys() != {"actor", "description", "observations"}:
             raise InputError("invalid_handoff")
-    handoff = {**notes, "task_id": args.task_id if args.task_id is not None else path.stem,
-               "source": str(args.input.resolve())}
+    handoff = {**notes, "task_id": task_id,
+               "source": str(input_path.resolve())}
     if not document_handoff_valid(handoff):
         raise InputError("invalid_handoff")
     return handoff
@@ -366,26 +347,8 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
     write_job(path, job)
 
 
-def dispatch(args):
-    path = args.job.resolve()
-    request = None
-    if args.retry_unavailable and not args.resume:
-        raise InputError("retry_requires_resume")
-    if args.task != "document" and (args.handoff is not None or args.task_id is not None):
-        raise InputError("document_task_required")
-    if args.task:
-        if args.reviewers or args.use_jev or any(value is not None for value in (args.log, args.request_id, args.format)):
-            raise InputError("conflicting_task_options")
-        request = dispatch_tasks.read_request(args, read_local)
-        if args.task == "document":
-            request["handoff"] = document_handoff(args, path)
-    elif any(value is not None for value in (args.input, args.source_language, args.target_language, args.prompt)):
-        raise InputError("task_required")
-    elif args.log or args.request_id:
-        if args.log is None or not args.request_id or len(args.request_id) > 256:
-            raise InputError("invalid_request")
-        request = {"request_id": args.request_id, "format": args.format or "kv",
-                   "log": read_local(args.log, INPUT_BYTES)}
+@contextmanager
+def _job_lock(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         lock = sqlite3.connect(str(path) + ".lock", timeout=0, isolation_level=None)
@@ -397,38 +360,76 @@ def dispatch(args):
         except sqlite3.Error as error:
             reason = "job_busy" if error.sqlite_errorcode == sqlite3.SQLITE_BUSY else "job_lock_failure"
             raise InputError(reason) from error
-        exists = path.exists()
-        if exists:
-            job = read_job(path)
-            if request is not None:
-                match = request == job["request"]
-                if ("handoff" in request and "handoff" not in job["request"]
-                        and args.handoff is None and args.task_id is None):
-                    match = {key: value for key, value in request.items() if key != "handoff"} == job["request"]
-                if not match:
-                    raise InputError("job_request_mismatch")
-        elif args.resume or request is None:
-            raise InputError("job_missing")
-        else:
-            job = {"request": request, "criteria": dispatch_tasks.CRITERIA.get(args.task, CRITERIA),
-                   "status": "pending",
-                   "worker": None, "workers": [], "worker_history": [], "routing": [], "reviews": [],
-                   "revision": None, "reason": None}
-        if job["request"].get("task") and (args.reviewers or args.use_jev):
-            raise InputError("conflicting_task_options")
-        if job["request"].get("task") == "codegen" and job["status"] != "approved":
-            codegen.require_python_311()
-        reviewers = strict_json(read_local(args.reviewers, 16384)) if args.reviewers else []
-        if (not isinstance(reviewers, list) or not all(map(valid_free_config, reviewers))
-                or len({entry["provider"] for entry in reviewers}) != len(reviewers)):
-            raise InputError("invalid_reviewers")
-        if not exists:
-            write_job(path, job)
-        run_job(path, job, reviewers, args.resume, args.retry_unavailable, args.use_jev)
-        response = {key: value for key, value in job.items() if key != "request"}
-        if job["request"].get("handoff"):
-            response["receipt"] = document_receipt(job)
-        print(json.dumps(response))
-        return 0 if job["status"] == "approved" else 2
+        yield
     finally:
         lock.close()
+
+
+def dispatch(*, job: Path, task: str | None = None, input: Path | None = None,
+             source_language: str | None = None, target_language: str | None = None, prompt: str | None = None,
+             task_id: str | None = None, handoff: Path | None = None, request_id: str | None = None,
+             log: Path | None = None, log_format: str | None = None, reviewers: Path | None = None,
+             resume: bool = False, use_jev: bool = False, retry_unavailable: bool = False) -> RunResult:
+    """Run or resume one durable dispatch job under an exclusive job lock."""
+    try:
+        path = job.resolve()
+        reviewer_config = reviewers
+        if log_format not in (None, "kv", "jsonl"):
+            raise InputError("invalid_format")
+        request = None
+        if retry_unavailable and not resume:
+            raise InputError("retry_requires_resume")
+        if task != "document" and (handoff is not None or task_id is not None):
+            raise InputError("document_task_required")
+        if task is not None:
+            if not isinstance(task, str) or task not in dispatch_tasks.WORKERS:
+                raise InputError("invalid_task")
+            if reviewer_config or use_jev or any(value is not None for value in (log, request_id, log_format)):
+                raise InputError("conflicting_task_options")
+            request = dispatch_tasks.read_request(task, input, source_language, target_language, prompt)
+            if task == "document":
+                request["handoff"] = document_handoff(input, handoff, task_id if task_id is not None else path.stem)
+        elif any(value is not None for value in (input, source_language, target_language, prompt)):
+            raise InputError("task_required")
+        elif log or request_id:
+            if log is None or not isinstance(request_id, str) or not 0 < len(request_id) <= 256:
+                raise InputError("invalid_request")
+            request = {"request_id": request_id, "format": log_format or "kv",
+                       "log": read_local(log, INPUT_BYTES)}
+        with _job_lock(path):
+            exists = path.exists()
+            if exists:
+                job = read_job(path)
+                if request is not None:
+                    match = request == job["request"]
+                    if ("handoff" in request and "handoff" not in job["request"]
+                            and handoff is None and task_id is None):
+                        match = {key: value for key, value in request.items() if key != "handoff"} == job["request"]
+                    if not match:
+                        raise InputError("job_request_mismatch")
+            elif resume or request is None:
+                raise InputError("job_missing")
+            else:
+                job = {"request": request, "criteria": dispatch_tasks.CRITERIA.get(task, CRITERIA),
+                       "status": "pending",
+                       "worker": None, "workers": [], "worker_history": [], "routing": [], "reviews": [],
+                       "revision": None, "reason": None}
+            if job["request"].get("task") and (reviewer_config or use_jev):
+                raise InputError("conflicting_task_options")
+            if job["request"].get("task") == "codegen" and job["status"] != "approved":
+                codegen.require_python_311()
+            reviewers = strict_json(read_local(reviewer_config, 16384)) if reviewer_config else []
+            if (not isinstance(reviewers, list) or not all(map(valid_free_config, reviewers))
+                    or len({entry["provider"] for entry in reviewers}) != len(reviewers)):
+                raise InputError("invalid_reviewers")
+            if not exists:
+                write_job(path, job)
+            run_job(path, job, reviewers, resume, retry_unavailable, use_jev)
+            response = {key: value for key, value in job.items() if key != "request"}
+            if job["request"].get("handoff"):
+                response["receipt"] = document_receipt(job)
+            return RunResult(0 if job["status"] == "approved" else 2, response)
+    except InputError as error:
+        return RunResult(1, {"error": str(error)})
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return RunResult(1, {"error": "unreadable_or_invalid_input"})

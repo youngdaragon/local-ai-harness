@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 from time import monotonic
 
+from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
 from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
@@ -64,26 +65,26 @@ def valid_request(request):
     return translate_task.valid_request(request)
 
 
-def read_request(args, read_local):
-    if args.input is None:
+def read_request(task, input_path, source_language, target_language, prompt):
+    if input_path is None:
         raise InputError("input_required")
-    if (args.task != "translate" and (args.source_language is not None or args.target_language is not None)
-            or args.task not in ("vision", "document") and args.prompt is not None):
+    if (task != "translate" and (source_language is not None or target_language is not None)
+            or task not in ("vision", "document") and prompt is not None):
         raise InputError("conflicting_task_options")
-    if args.task == "vision":
-        if not args.input.is_file():
+    if task == "vision":
+        if not input_path.is_file():
             raise InputError("unreadable_input")
-        with args.input.open("rb") as source:
+        with input_path.open("rb") as source:
             data = source.read(IMAGE_LIMIT + 1)
         if len(data) > IMAGE_LIMIT:
             raise InputError("input_limit")
-        request = {"task": args.task, "image": base64.b64encode(data).decode(), "prompt": args.prompt}
-    elif args.task == "document":
-        request = {"task": args.task, "text": document_task.read_document(args.input), "instruction": args.prompt}
+        request = {"task": task, "image": base64.b64encode(data).decode(), "prompt": prompt}
+    elif task == "document":
+        request = {"task": task, "text": document_task.read_document(input_path), "instruction": prompt}
     else:
-        request = {"task": args.task, "text": read_local(args.input, TEXT_LIMIT)}
-        if args.task == "translate":
-            request.update(source_language=args.source_language, target_language=args.target_language)
+        request = {"task": task, "text": read_local(input_path, TEXT_LIMIT)}
+        if task == "translate":
+            request.update(source_language=source_language, target_language=target_language)
     if not valid_request(request):
         raise InputError("invalid_task_input")
     return request

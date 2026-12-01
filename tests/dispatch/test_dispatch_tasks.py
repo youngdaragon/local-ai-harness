@@ -74,6 +74,50 @@ class DispatchTasks(unittest.TestCase):
         self.addCleanup(port_patch.stop)
         return calls
 
+    def test_four_tasks_match_api_results_and_model_requests(self):
+        from local_ai_harness.api import dispatch
+
+        source = self.directory / "input.txt"
+        source.write_text("Maintenance notice.")
+        image = self.directory / "input.png"
+        image.write_bytes(base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/"
+            "x8AAwMCAO+j7iUAAAAASUVORK5CYII="
+        ))
+        approved = '{"outcome":"approved","reason":"Checked."}'
+        cases = [
+            ("translate", source, {"source_language": "English", "target_language": "Korean"},
+             "Maintenance notice translated."),
+            ("vision", image, {"prompt": "What is visible?"}, "One pixel."),
+            ("codegen", source, {}, "def answer():\n    return 42"),
+            ("document", source, {"prompt": "Summarize the notice.", "task_id": "notice"}, "Maintenance notice."),
+        ]
+
+        def without_timing(value):
+            if isinstance(value, dict):
+                return {k: without_timing(v) for k, v in value.items() if k != "elapsed_ms"}
+            if isinstance(value, list):
+                return [without_timing(item) for item in value]
+            return value
+
+        replies = [reply for _, _, _, artifact in cases for reply in (artifact, approved, artifact, approved)]
+        calls = self.ollama(TASK_MODELS, replies)
+        cli_job = self.directory / "job.json"
+        for task, file, options, _ in cases:
+            with self.subTest(task=task):
+                args = [arg for k, v in options.items() for arg in ("--" + k.replace("_", "-"), v)]
+                start = len(calls)
+                code, report = self.cli("--task", task, "--input", str(file), *args)
+                cli_job.unlink()
+                api_job = self.directory / (task + ".json")
+                with patch("local_ai_harness.dispatch.runner.invoke", return_value=("1", {}, 0)):
+                    result = dispatch(job=api_job, task=task, input=file, **options)
+                self.assertEqual((code, result.status, result.exit_code), (0, "ok", 0))
+                self.assertEqual(without_timing(report), without_timing(result.payload))
+                self.assertEqual(dispatch(job=api_job, resume=True), result)
+                self.assertEqual(len(calls) - start, 4)
+                self.assertEqual(calls[start:start + 2], calls[start + 2:start + 4])
+
     def test_translation_is_reviewed_locally_and_resume_reuses_result(self):
         source = self.directory / "maintenance.txt"
         source.write_text("기존 백업은 삭제하지 마세요.", encoding="utf-8")

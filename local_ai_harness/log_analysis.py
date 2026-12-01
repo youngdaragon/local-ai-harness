@@ -6,8 +6,9 @@ import re
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from local_ai_harness.paths import module_command
+from local_ai_harness.paths import ROOT, module_command
 from local_ai_harness.providers.transports import HTTP_LIMIT, MODELS, InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.results import RunResult
 
 
 def fields(line, log_format):
@@ -314,3 +315,96 @@ def read_local(path, limit):
     if len(data) > limit:
         raise InputError("input_limit")
     return data.decode("utf-8-sig")
+
+
+def _save_record(directory, entry):
+    from tempfile import NamedTemporaryFile
+    from uuid import uuid4
+
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / f"{uuid4().hex}.json"
+    with NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False,
+    ) as file:
+        try:
+            json.dump(entry, file, ensure_ascii=True)
+            file.write("\n")
+            file.close()
+            Path(file.name).replace(destination)
+        finally:
+            Path(file.name).unlink(missing_ok=True)
+
+
+def _evaluate(model, timeout):
+    cases = strict_json(read_local(ROOT / "fixtures/cases.json", INPUT_BYTES))["cases"]
+    answers = strict_json(read_local(ROOT / "fixtures/answers.json", INPUT_BYTES))["answers"]
+    expected = {row["id"]: row["expected"] for row in answers}
+    inputs, entries = [], []
+    for case in cases:
+        request_id = case["target_request_id"]
+        log = case["log"]
+        log_format = "kv"
+        if model:
+            # Exercise the independently verified path using the same cases and line numbers.
+            rows = [fields(line, "kv") for line in log.split("\n")]
+            for row in rows:
+                if row.get("event") == "request_end":
+                    row["result"] = {key: row.pop(key) for key in ("outcome", "error") if key in row}
+            log = "\n".join(json.dumps(row) for row in rows)
+            log_format = "jsonl"
+        inputs.append({"id": case["id"], "request_id": request_id, "format": log_format, "log": log})
+        report = assess(log, request_id, log_format, model=model or MODEL, ollama_timeout=timeout)
+        entries.append({
+            "id": case["id"], "passed": not report["needs_review"] and report["result"] == expected[case["id"]],
+            **report,
+        })
+    return inputs, {
+        "passed": sum(entry["passed"] for entry in entries), "total": len(entries), "cases": entries,
+    }
+
+
+def _record_result(records, raw, report, exit_code):
+    try:
+        _save_record(records, {"input": raw, "report": report})
+    except OSError:
+        return RunResult(1, {"error": "record_write_failure", "report": report})
+    return RunResult(exit_code, report)
+
+
+def analyze_log(*, log: Path, request_id: str, log_format: str = "kv", model: str = MODEL,
+                free_config: Path | None = None, records: Path = ROOT / ".runs",
+                ollama_timeout: float = 30) -> RunResult:
+    """Analyze one request in a bounded local log file and save its run record."""
+    try:
+        if log_format not in ("kv", "jsonl"):
+            raise InputError("invalid_format")
+        if not isinstance(model, str) or model not in MODELS:
+            raise InputError("invalid_model")
+        if not 0 < ollama_timeout <= 60:
+            raise InputError("invalid_timeout")
+        if not isinstance(request_id, str) or not 0 < len(request_id) <= 256:
+            raise InputError("invalid_request_id")
+        text = read_local(log, INPUT_BYTES)
+        raw = {"request_id": request_id, "format": log_format, "log": text}
+        config = strict_json(read_local(free_config, 4096)) if free_config else None
+        if free_config and not valid_free_config(config):
+            raise InputError("invalid_config")
+        report = assess(text, request_id, log_format, model=model,
+                        ollama_timeout=ollama_timeout, free_config=config)
+    except InputError as error:
+        return RunResult(1, {"error": str(error)})
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return RunResult(1, {"error": "unreadable_or_invalid_input"})
+    return _record_result(records, raw, report, 2 if report["needs_review"] else 0)
+
+
+def evaluate_logs(model, timeout, records):
+    try:
+        if not 0 < timeout <= 60:
+            raise InputError("invalid_timeout")
+        raw, report = _evaluate(model, timeout)
+    except InputError as error:
+        return RunResult(1, {"error": str(error)})
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return RunResult(1, {"error": "unreadable_or_invalid_input"})
+    return _record_result(records, raw, report, int(report["passed"] != report["total"]))

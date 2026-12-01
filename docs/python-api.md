@@ -1,0 +1,99 @@
+# 로컬 Python API
+
+Python 3.11에서 저장소를 Python 모듈 검색 경로에 두고 `local_ai_harness.api`를 가져옵니다. 저장소 루트에서 스크립트를 실행하거나, 다른 폴더에서 실행할 때 저장소 경로를 `PYTHONPATH`에 추가하면 됩니다. 경로 인자는 `pathlib.Path`로 전달합니다. API 함수는 동기적으로 실행하며 인자는 키워드로 받습니다.
+
+## 첫 호출
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from local_ai_harness.api import analyze_log
+
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    source = root / "app.log"
+    source.write_text("req=demo event=request_end outcome=ok\n", encoding="utf-8")
+    run = analyze_log(log=source, request_id="demo", records=root / "records")
+    print(run.status, run.payload["result"])
+    # ok {'status': 'OK', 'evidence_lines': [1], 'abstain': False}
+```
+
+## 결과와 오류
+
+모든 함수는 `RunResult`를 반환합니다. `payload`는 해당 CLI 명령이 출력하는 JSON과 같은 구조의 딕셔너리입니다. `exit_code`는 작업 결과에 해당하는 CLI 종료 코드입니다.
+
+| `status` | `exit_code` | 의미 |
+|---|---|---|
+| `ok` | 0 | 작업 완료. `dispatch`는 독립 검수를 통과했습니다. |
+| `hold` | 2 | 근거가 부족하거나 검토가 필요합니다. 작업에 따라 부분 결과와 근거를 함께 반환합니다. |
+| `error` | 1 | 입력·설정·파일·잠금 오류입니다. 보통 `payload["error"]`에 사유가 있으며, 상세 대조에서는 `payload["result"]["errors"]`에 행별 오류가 있습니다. |
+
+`status`는 실행 상태입니다. 예를 들어 실행이 `ok`여도 로그의 `payload["result"]["status"]`는 요청의 실패 코드 또는 `UNKNOWN`일 수 있습니다. 함수가 받지 않는 키워드나 필수 인자 누락에는 Python의 일반적인 `TypeError`가 적용됩니다. CLI 자체의 구문 오류는 argparse의 진단과 종료 코드 2를 사용합니다. API는 해당 옵션 값 검증 실패를 `error`로 반환합니다.
+
+## 로그 분석
+
+`analyze_log(log=..., request_id=..., log_format="kv", model="qwen3.5:4b", free_config=None, records=..., ollama_timeout=30)`
+
+- `log`는 256 KiB 이하 UTF-8 파일입니다. `request_id`는 1~256자, `log_format`은 `kv` 또는 `jsonl`입니다. 허용 모델은 `qwen3.5:4b`, `gemma3:1b`이며 `ollama_timeout`은 초 단위로 0 초과 60 이하입니다.
+- `payload["result"]`에 판정, 1부터 시작하는 `evidence_lines`, `abstain`이 있습니다. `needs_review`, `review`, `stages`에서 보류 근거와 단계별 `calls`, 토큰 수, 소요 시간을 확인할 수 있습니다.
+- `records` 기본값은 저장소 루트의 `.runs/`입니다. 입력 원문과 결과를 원자적으로 기록합니다. 기록에 실패하면 `record_write_failure`와 계산된 `report`를 반환합니다.
+- `free_config`를 생략하면 외부 검수 어댑터를 호출하지 않습니다. 선택적으로 지정하는 파일의 형식은 [무료 검수 어댑터 설정](usage.md)을 참고하세요. 유료 호출은 비활성화되어 있습니다.
+
+## 정형 업무
+
+업무에 맞는 요청 타입을 만들어 `run_workload(request=...)`에 전달합니다. 요청 타입도 `local_ai_harness.api`에서 가져옵니다.
+
+| 요청 타입 | 필수 키워드 | 선택 키워드 |
+|---|---|---|
+| `ReconcileRequest` | `orders`, `payments` | `orders_sheet`, `payments_sheet`, `note`, `details=False` |
+| `DedupRequest` | `input` | `sheet`, `note`, `details=False`, `task_id` |
+| `SearchRequest` | `root`, `term` | `glob="*"`, `related=()` |
+| `ImpactRequest` | `root`, `config`, `key`, `new` | `glob="*"`, `related=()` |
+| `AssignRequest` | `rules`, `text` | |
+| `ReportRequest` | `input`, `period` | `sheet`, `reason`, `note`, `reason_code` |
+| `MinutesRequest` | `transcript` 또는 `audio` 중 정확히 하나 | `language="auto"`, `transcribe_only=False` |
+
+`orders`, `payments`, `input`, `note`, `root`, `config`, `rules`, `transcript`, `audio`는 파일 또는 디렉터리 경로입니다. `ImpactRequest.new`는 JSON 문자열입니다. 숫자 10은 `new="10"`, 문자열 10은 `new='"10"'`으로 전달합니다. `related`와 `reason_code`에는 문자열 목록이나 튜플을 전달합니다. 그 외 생략 가능한 값의 기본값은 `None`입니다.
+
+```python
+from pathlib import Path
+from local_ai_harness.api import ReconcileRequest, run_workload
+
+run = run_workload(request=ReconcileRequest(
+    orders=Path("orders.csv"), payments=Path("payments.csv"), details=True,
+))
+print(run.status, run.payload.get("result"), run.payload["model_calls"])
+```
+
+업무별 결과는 `payload["result"]`, 단일 보류 사유는 `payload["hold"]`에서 확인합니다. 모델 호출 수는 `payload["model_calls"]`에, 보충 근거는 업무에 따라 `payload["evidence"]` 또는 `payload["result"]` 안에 담깁니다. 상세 대조의 미배정 입금과 상세 고객 확인의 미확인 이름은 근거를 포함해 `hold`를 반환합니다. CSV·XLSX 열, 검색 규칙, 음성 입력 요건은 [업무별 사용법](usage.md)을 참고하세요.
+
+## Dispatch 생성과 재개
+
+모든 호출에 `job=Path(...)`를 지정합니다. 새 작업의 입력은 다음과 같습니다.
+
+| 업무 | 키워드 |
+|---|---|
+| 로그 | `log`, `request_id`, 선택 `log_format="kv"` |
+| 번역 | `task="translate"`, `input`, `source_language`, `target_language` |
+| 이미지 질의 | `task="vision"`, `input`, `prompt` |
+| Python 코드 생성 | `task="codegen"`, `input` |
+| 문서 | `task="document"`, `input`, `prompt`, 선택 `task_id`, `handoff` |
+
+`log`, `input`, `handoff`는 파일 경로입니다. `handoff`에는 [문서 작업 인계 형식](dispatch-plan.md#문서-작업-인계와-회신)을 사용합니다. 로그 작업에 한해 `reviewers`에 무료 어댑터 목록 JSON 파일을 지정하고 `use_jev=True`로 Jev 경로 선택을 허용할 수 있습니다. 네 생성 업무는 로컬 Ollama에서 생성과 독립 검수를 수행합니다.
+
+```python
+from pathlib import Path
+from local_ai_harness.api import dispatch
+
+job = Path(".runs/translation.json")
+run = dispatch(job=job, task="translate", input=Path("notice.txt"),
+               source_language="Korean", target_language="English")
+if run.status == "hold":
+    run = dispatch(job=job, resume=True, retry_unavailable=True)
+print(run.status, run.payload.get("worker"))
+```
+
+작업 파일에는 원래 요청, 진행 상태와 검수 이력이 저장됩니다. 재개 시 입력 파일을 다시 제공할 필요가 없습니다. 새 입력을 함께 제공하면 저장한 요청과 일치해야 합니다. 이미 승인된 작업은 다시 생성하거나 검수하지 않습니다. `retry_unavailable=True`는 `resume=True`와 함께 사용하며, 일시적으로 사용할 수 없었던 검수의 재시도를 한 번 허용합니다. 같은 작업 경로를 다른 호출이 실행 중이면 `job_busy`를 반환합니다.
+
+`payload["status"]`, `reason`, `routing`, `worker_history`, `reviews`로 작업 결과와 시도 이력을 확인합니다. 로그 워커의 호출 수는 `worker.artifact.stages`에 있습니다. `worker.artifact.result`는 보류 중에도 후보를 담을 수 있습니다. 문서 작업의 `receipt`에는 승인된 결과와 원문 근거, 미검증 항목이 담깁니다. 코드 생성의 `worker.artifact.validation`에는 문법 검사와 기능 테스트의 상태가 담깁니다.
