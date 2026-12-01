@@ -6,8 +6,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
-import document_task
-from transports import InputError
+from local_ai_harness.tasks import document_task
+from local_ai_harness.providers.transports import InputError
 
 
 class DocumentTaskTests(unittest.TestCase):
@@ -247,7 +247,7 @@ class FileIntakeTests(unittest.TestCase):
             (("timeout", b""), "document_parse_timeout"),
             (("0", b'{"error":"document_parser_unavailable"}'), "document_parser_unavailable"),
         ):
-            with self.subTest(error=error), patch("document_task.run_bounded", return_value=response):
+            with self.subTest(error=error), patch("local_ai_harness.tasks.document_task.run_bounded", return_value=response):
                 with self.assertRaisesRegex(InputError, f"^{error}$"):
                     document_task.read_document(source)
 

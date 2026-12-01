@@ -206,7 +206,7 @@ def ollama_worker():
         digest = ({**MODELS, **TASK_MODELS} if mode else MODELS).get(model)
         if not approved_local_tag(tags, model, digest):
             raise UpstreamFailure("model_unapproved")
-        import gateway
+        from local_ai_harness.providers import gateway
         body = strict_json(payload)
         if not isinstance(body, dict) or body.get("model") != model or mode not in (None, "chat", "generate"):
             raise UpstreamFailure("model_mismatch")
@@ -228,5 +228,5 @@ def ollama_worker():
 
 if __name__ == "__main__":
     # Share exception types with modules importing transports by its canonical name.
-    sys.modules["transports"] = sys.modules[__name__]
+    sys.modules[__spec__.name] = sys.modules[__name__]
     ollama_worker()

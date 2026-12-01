@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-import laya_jev_experiment as experiment
+from examples import laya_jev_experiment as experiment
 
 
 class ExperimentTest(unittest.TestCase):

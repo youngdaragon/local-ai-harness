@@ -2,17 +2,16 @@
 import json
 from pathlib import Path
 import sqlite3
-import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic
 
-import codegen
-import dispatch_tasks
-import document_task
-from harness import INPUT_BYTES, ROOT, read_local, result, scan, valid_free_config
-from route_laya import resolve_worker
-from route_jev import ask_jev, execute_choice
-from transports import InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.dispatch import task_runner as dispatch_tasks
+from local_ai_harness.log_analysis import INPUT_BYTES, read_local, result, scan, valid_free_config
+from local_ai_harness.paths import module_command
+from local_ai_harness.providers.route_laya import resolve_worker
+from local_ai_harness.providers.route_jev import ask_jev, execute_choice
+from local_ai_harness.providers.transports import InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.tasks import codegen, document_task
 
 WORKERS = {
     "qwen3.5:4b": "v1 nested JSONL verification 8/8; cuteclaw raw log exact match 3/12",
@@ -164,7 +163,7 @@ def select_worker(packet, attempts, workers=WORKERS):
     if not candidates:
         return None, {"reason": "worker_limit"}
     code, answer, ms = invoke(
-        [sys.executable, str(ROOT / "route_laya.py")],
+        module_command("local_ai_harness.providers.route_laya"),
         {**packet, "candidates": candidates}, 20, 4096,
     )
     return resolve_worker(candidates, code, answer, ms)
@@ -176,7 +175,7 @@ def work(request, packet, model, directory):
         source = root / "input.log"
         source.write_text(request["log"], encoding="utf-8", newline="")
         code, report, ms = invoke(
-            [sys.executable, str(ROOT / "dispatch_worker.py")],
+            module_command("local_ai_harness.dispatch.worker"),
             {**packet, "request_id": request["request_id"], "model": model},
             40, 65536, cwd=root,
         )
@@ -190,7 +189,7 @@ def work(request, packet, model, directory):
 
 
 def review(config, packet):
-    import gateway
+    from local_ai_harness.providers import gateway
     start = monotonic()
     try:
         with TemporaryDirectory() as isolated, gateway.call(

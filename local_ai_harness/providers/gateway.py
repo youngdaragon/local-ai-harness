@@ -3,12 +3,12 @@ from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
-import sys
 from time import monotonic
 from uuid import uuid4
 
-import route_laya
-from transports import UpstreamFailure, run_bounded, strict_json
+from local_ai_harness.paths import ROOT, module_command
+from local_ai_harness.providers import route_laya
+from local_ai_harness.providers.transports import UpstreamFailure, run_bounded, strict_json
 
 LAYA_TIMEOUT = 35
 
@@ -16,7 +16,7 @@ LAYA_TIMEOUT = 35
 @contextmanager
 def call(model, role, *, policy=None, timeout=None):
     """Trace a validated backend or prepare a bounded, caller-supplied adapter."""
-    directory = Path(os.environ.get("HARNESS_GATEWAY_TRACES", Path(__file__).resolve().parent / ".runs" / "gateway"))
+    directory = Path(os.environ.get("HARNESS_GATEWAY_TRACES", ROOT / ".runs" / "gateway"))
     started = monotonic()
     trace = directory / (uuid4().hex + ".jsonl")
 
@@ -38,8 +38,8 @@ def call(model, role, *, policy=None, timeout=None):
         candidates = {model: f"Perform the requested {role} with the evaluated worker."}
         packet = {"task": role, "criteria": "Perform the requested model inference.", "candidates": candidates}
         route_timeout = LAYA_TIMEOUT if deadline is None else min(LAYA_TIMEOUT, deadline - monotonic())
-        code, output = run_bounded([sys.executable, str(Path(route_laya.__file__))], json.dumps(packet).encode(),
-                                   route_timeout, 4096)
+        code, output = run_bounded(module_command("local_ai_harness.providers.route_laya"),
+                                   json.dumps(packet).encode(), route_timeout, 4096)
         if code != "0":
             failure = "laya_timeout" if code == "timeout" else "laya_unavailable"
             event("route_failure", error=failure)

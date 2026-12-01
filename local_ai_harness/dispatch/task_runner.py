@@ -2,14 +2,11 @@
 import base64
 from hashlib import sha256
 import json
-from pathlib import Path
-import sys
 from time import monotonic
 
-import codegen
-import document_task
-import translate_task
-from transports import HTTP_LIMIT, InputError, run_bounded, strict_json
+from local_ai_harness.paths import module_command
+from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, run_bounded, strict_json
+from local_ai_harness.tasks import codegen, document_task, translate_task
 
 TEXT_LIMIT = 2048
 IMAGE_LIMIT = 512 * 1024
@@ -100,7 +97,7 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
         "options": options,
     }, ensure_ascii=False).encode()
     exit_reason, data = run_bounded(
-        [sys.executable, str(Path(__file__).with_name("transports.py")), str(port), model, mode, role],
+        module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
         payload, 60, HTTP_LIMIT * 3 + 512,
     )
     elapsed_ms = round((monotonic() - start) * 1000)

@@ -8,9 +8,9 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
-import dispatch
-import dispatch_tasks
-from transports import InputError, TASK_MODELS, run_bounded, strict_json
+from local_ai_harness.dispatch import runner as dispatch
+from local_ai_harness.dispatch import task_runner as dispatch_tasks
+from local_ai_harness.providers.transports import InputError, TASK_MODELS, run_bounded, strict_json
 
 
 HERE = Path(__file__).resolve().parent

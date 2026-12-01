@@ -3,8 +3,8 @@ from http.client import HTTPSConnection, HTTPException
 import json
 from time import monotonic
 
-from harness import MAX_EVIDENCE, assess, elapsed
-from transports import strict_json
+from local_ai_harness.log_analysis import MAX_EVIDENCE, assess, elapsed
+from local_ai_harness.providers.transports import strict_json
 
 JEV_MODEL = "jev-1.13-free"
 CHOICES = {
@@ -14,7 +14,7 @@ CHOICES = {
 
 
 def ask_jev(state):
-    import gateway
+    from local_ai_harness.providers import gateway
     try:
         with gateway.call(JEV_MODEL, "choose execution method"):
             return _request_jev(state)

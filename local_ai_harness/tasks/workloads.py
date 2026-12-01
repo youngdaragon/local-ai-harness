@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 import unicodedata
 import wave
 
-from dispatch_tasks import generate
-from transports import InputError, run_bounded, strict_json
+from local_ai_harness.dispatch.task_runner import generate
+from local_ai_harness.providers.transports import InputError, run_bounded, strict_json
 
 
 def read(path):
@@ -26,7 +26,7 @@ def read(path):
 
 def rows(path, columns, sheet=None, optional=(), *, validate_amounts=True):
     if path.suffix.lower() == ".xlsx":
-        from xlsx_input import xlsx_rows
+        from local_ai_harness.tasks.xlsx_input import xlsx_rows
         records = xlsx_rows(path, columns, sheet, optional)
         if validate_amounts and "won" in columns:
             for record in records:

@@ -44,20 +44,20 @@ class WorkloadCLI(unittest.TestCase):
     def test_unrelated_quote_cannot_assign_team_or_report_reason(self):
         from types import SimpleNamespace
         from unittest.mock import patch
-        import workloads
+        from local_ai_harness.tasks import workloads
         with TemporaryDirectory() as tmp:
             rules, data, note = [Path(tmp) / name for name in ("teams.json", "data.csv", "note.txt")]
             rules.write_text('{"repair":["printer repair"],"sales":["new sales"]}')
             data.write_text("won\n7\n")
             note.write_text("We need assistance.")
-            with patch("workloads.choose", return_value=("repair", "We")), self.assertRaises(workloads.Hold):
+            with patch("local_ai_harness.tasks.workloads.choose", return_value=("repair", "We")), self.assertRaises(workloads.Hold):
                 workloads.assign(SimpleNamespace(rules=rules, text="We need assistance."), {})
-            with patch("workloads.choose", return_value=("cancel", "We")), self.assertRaises(workloads.Hold):
+            with patch("local_ai_harness.tasks.workloads.choose", return_value=("cancel", "We")), self.assertRaises(workloads.Hold):
                 workloads.report(SimpleNamespace(input=data, period="today", reason=None, note=note,
                                                  reason_code=["cancel", "discount"]), {})
 
     def test_korean_inflected_words_support_configured_vocabulary(self):
-        from workloads import supports
+        from local_ai_harness.tasks.workloads import supports
         self.assertTrue(supports("주문을 취소했습니다", ["승인 취소"]))
         self.assertTrue(supports("프린터가 고장났어요", ["프린터 수리"]))
         self.assertFalse(supports("취소선이 있습니다", ["승인 취소"]))
