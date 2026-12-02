@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python 3.11 (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Install test dependencies
+        run: |
+          python --version
+          python -m pip install --require-hashes --only-binary=:all: -r .github/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import docx, openpyxl, pypdf"
+      - name: Install ripgrep
+        run: |
+          $release = "ripgrep-15.2.0-x86_64-pc-windows-msvc"
+          $archive = Join-Path $env:RUNNER_TEMP "$release.zip"
+          Invoke-WebRequest "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/$release.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne "71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5") {
+            throw "Unexpected ripgrep archive hash"
+          }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP $release >> $env:GITHUB_PATH
+      - name: Run unittest suite
+        run: |
+          rg --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          import sys
+          import unittest
+
+          suite = unittest.defaultTestLoader.discover("tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.testsRun or result.skipped:
+              sys.exit("CI requires a non-empty unittest run with zero skips.")
+          sys.exit(not result.wasSuccessful())
+          '@ | python -
+      - name: Evaluate log fixtures
+        run: python harness.py eval
