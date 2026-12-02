@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,37 @@ class Rules(unittest.TestCase):
                 result = harness.assess(case["log"], case["target_request_id"])
                 self.assertEqual(result["result"], expected[case["id"]])
                 self.assertEqual(result["stages"]["ollama"]["calls"], 0)
+
+    def test_eval_cli_passes_all_cases_without_network_or_external_processes(self):
+        script = """\
+import os
+import runpy
+import sys
+
+def forbid_external_calls(event, args):
+    if event.startswith("socket.") or event in (
+        "subprocess.Popen", "os.system", "os.exec", "os.spawn", "os.posix_spawn", "os.startfile"
+    ):
+        print(f"Unexpected external call during eval: {event}", file=sys.stderr, flush=True)
+        os._exit(1)
+
+sys.addaudithook(forbid_external_calls)
+sys.argv = ["harness.py", "eval", "--records", sys.argv[1]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        with TemporaryDirectory() as records:
+            process = subprocess.run(
+                [sys.executable, "-c", script, records], cwd=ROOT,
+                capture_output=True, text=True, timeout=30,
+            )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        report = json.loads(process.stdout)
+        self.assertEqual((report["passed"], report["total"], len(report["cases"])), (12, 12, 12))
+        for case in report["cases"]:
+            with self.subTest(case=case["id"]):
+                self.assertTrue(case["passed"])
+                for provider in ("ollama", "free", "paid"):
+                    self.assertEqual(case["stages"][provider]["calls"], 0, provider)
 
     def test_jsonl_exact_match_and_empty_error(self):
         log = '\n'.join([
