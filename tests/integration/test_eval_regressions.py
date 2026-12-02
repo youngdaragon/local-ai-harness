@@ -413,6 +413,33 @@ class ReviewerRegressions(unittest.TestCase):
             self.assertTrue(started.exists())
             self.assertFalse(started_before_assignment)
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows Job Objects")
+    def test_windows_job_reports_cleanup_failure_if_member_is_still_running(self):
+        from local_ai_harness.providers.transports import WindowsProcessJob
+
+        with subprocess.Popen([sys.executable, "-c", "from time import sleep; sleep(10)"]) as member:
+            try:
+                job = WindowsProcessJob()
+                query = job.kernel.QueryInformationJobObject
+
+                def zero_active_processes(handle, info_class, *args):
+                    if info_class == job.ACCOUNTING_INFORMATION_CLASS:
+                        return True  # Leave the zero-initialized accounting result untouched.
+                    return query(handle, info_class, *args)
+
+                try:
+                    job.assign(member)
+                except OSError:
+                    job.close(cancel=False)
+                    raise
+                # Model termination returning before the member's process handle is signaled.
+                with patch.object(job.kernel, "TerminateJobObject", return_value=True), \
+                        patch.object(job.kernel, "QueryInformationJobObject", side_effect=zero_active_processes):
+                    self.assertFalse(job.close(cancel=True))
+                self.assertIsNone(member.poll())
+            finally:
+                member.kill()
+
     def test_opencode_adapter_has_one_laya_evaluation_and_one_backend_start(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

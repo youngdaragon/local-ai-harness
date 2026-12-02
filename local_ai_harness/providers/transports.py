@@ -139,7 +139,8 @@ class WindowsProcessJob:
                     member = _winapi.OpenProcess(_winapi.SYNCHRONIZE | self.PROCESS_QUERY_LIMITED_INFORMATION,
                                                  False, pid)
                 except OSError as error:
-                    captured &= error.winerror == self.ERROR_INVALID_PARAMETER  # already exited
+                    if error.winerror != self.ERROR_INVALID_PARAMETER:  # already exited
+                        captured = False
                     continue
                 belongs = wintypes.BOOL()
                 if not self.kernel.IsProcessInJob(member, self.handle, ctypes.byref(belongs)):
@@ -147,7 +148,7 @@ class WindowsProcessJob:
                 if belongs.value:
                     members.append(member)
                 else:
-                    _winapi.CloseHandle(member)
+                    self.kernel.CloseHandle(member)
             if not self.kernel.TerminateJobObject(self.handle, 1):
                 return False
             # Accounting can reach zero before a terminating child releases its working directory.
@@ -156,15 +157,19 @@ class WindowsProcessJob:
                 if _winapi.WaitForSingleObject(member, remaining_ms) != _winapi.WAIT_OBJECT_0:
                     return False
             counts = self.Accounting()
-            while monotonic() < deadline and self.kernel.QueryInformationJobObject(
+            while self.kernel.QueryInformationJobObject(
                     self.handle, self.ACCOUNTING_INFORMATION_CLASS, ctypes.byref(counts), ctypes.sizeof(counts), None):
                 if not counts.active_processes:
                     return captured
+                if monotonic() >= deadline:
+                    break
                 sleep(self.TERMINATION_POLL)
+            return False
+        except OSError:
             return False
         finally:
             for member in members:
-                _winapi.CloseHandle(member)
+                self.kernel.CloseHandle(member)
             self.kernel.CloseHandle(self.handle)
 
 
