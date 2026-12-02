@@ -59,6 +59,7 @@ def strict_json(data):
 
 
 class WindowsProcessJob:
+    CREATE_SUSPENDED = 0x00000004
     ACCOUNTING_INFORMATION_CLASS = 1
     TERMINATION_GRACE = 0.5
     TERMINATION_POLL = 0.01
@@ -82,8 +83,20 @@ class WindowsProcessJob:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def assign(self, process):
-        if not self.kernel.AssignProcessToJobObject(self.handle, int(process._handle)) and process.poll() is None:
+        if not self.kernel.AssignProcessToJobObject(self.handle, int(process._handle)):
             raise ctypes.WinError(ctypes.get_last_error())
+
+    def resume(self, process):
+        # Popen closes the primary thread handle, so resume using its process handle.
+        try:
+            resume_process = ctypes.WinDLL("ntdll").NtResumeProcess
+        except AttributeError as error:
+            raise OSError("NtResumeProcess is unavailable") from error
+        resume_process.argtypes = (wintypes.HANDLE,)
+        resume_process.restype = wintypes.LONG
+        status = resume_process(int(process._handle))
+        if status < 0:
+            raise OSError(f"NtResumeProcess failed with NTSTATUS {status & 0xFFFFFFFF:#010x}")
 
     def close(self, *, cancel):
         try:
@@ -122,6 +135,7 @@ def run_bounded(command, payload, timeout, limit, *, cwd=None, env=None, include
                 command, stdin=source, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT if include_stderr else subprocess.DEVNULL,
                 cwd=cwd, env=env, start_new_session=kill_tree and os.name != "nt",
+                creationflags=WindowsProcessJob.CREATE_SUSPENDED if job else 0,
             )
         except OSError:
             if job:
@@ -145,7 +159,9 @@ def run_bounded(command, payload, timeout, limit, *, cwd=None, env=None, include
         try:
             if job:
                 try:
+                    # Descendants created before assignment would escape the job.
                     job.assign(process)
+                    job.resume(process)
                 except OSError:
                     return "process_isolation_failure", b""
             Thread(target=collect, daemon=True).start()
