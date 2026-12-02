@@ -12,6 +12,9 @@ from tempfile import TemporaryFile
 from threading import Thread
 from time import monotonic, sleep
 
+if os.name == "nt":
+    import _winapi
+
 MODELS = {
     "gemma3:1b": "97558784bdc9175075a72655bf360b15da17df6b3b9e5182af9f8c0c8e58ba7c",
     "qwen3.5:4b": "d8b0f5e9760cd1682034f292d7ef72ec46f432149be0df7574bf2d6e92e38c04",
@@ -61,6 +64,10 @@ def strict_json(data):
 class WindowsProcessJob:
     CREATE_SUSPENDED = 0x00000004
     ACCOUNTING_INFORMATION_CLASS = 1
+    PROCESS_ID_LIST_CLASS = 3
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    ERROR_INVALID_PARAMETER = 87
+    ERROR_MORE_DATA = 234
     TERMINATION_GRACE = 0.5
     TERMINATION_POLL = 0.01
 
@@ -77,6 +84,7 @@ class WindowsProcessJob:
         self.kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
         self.kernel.QueryInformationJobObject.argtypes = (
             wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+        self.kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
         self.kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
         self.handle = self.kernel.CreateJobObjectW(None, None)
         if not self.handle:
@@ -98,22 +106,65 @@ class WindowsProcessJob:
         if status < 0:
             raise OSError(f"NtResumeProcess failed with NTSTATUS {status & 0xFFFFFFFF:#010x}")
 
+    def process_ids(self, deadline):
+        capacity = 16
+        while monotonic() < deadline:
+            class ProcessIds(ctypes.Structure):
+                _fields_ = [("assigned", wintypes.DWORD), ("listed", wintypes.DWORD),
+                            ("ids", ctypes.c_size_t * capacity)]
+
+            processes = ProcessIds()
+            if self.kernel.QueryInformationJobObject(self.handle, self.PROCESS_ID_LIST_CLASS,
+                                                     ctypes.byref(processes), ctypes.sizeof(processes), None):
+                return processes.ids[:processes.listed]
+            if ctypes.get_last_error() != self.ERROR_MORE_DATA:
+                break
+            capacity = max(2 * capacity, processes.assigned)
+        return None
+
     def close(self, *, cancel):
+        members = []
         try:
             if not cancel:
                 return True
+            deadline = monotonic() + self.TERMINATION_GRACE
+            # Capture handles before termination makes members disappear from the job's PID list.
+            process_ids = self.process_ids(deadline)
+            captured = process_ids is not None
+            for pid in process_ids or ():
+                if monotonic() >= deadline:
+                    captured = False
+                    break
+                try:
+                    member = _winapi.OpenProcess(_winapi.SYNCHRONIZE | self.PROCESS_QUERY_LIMITED_INFORMATION,
+                                                 False, pid)
+                except OSError as error:
+                    captured &= error.winerror == self.ERROR_INVALID_PARAMETER  # already exited
+                    continue
+                belongs = wintypes.BOOL()
+                if not self.kernel.IsProcessInJob(member, self.handle, ctypes.byref(belongs)):
+                    captured = False
+                if belongs.value:
+                    members.append(member)
+                else:
+                    _winapi.CloseHandle(member)
             if not self.kernel.TerminateJobObject(self.handle, 1):
                 return False
-            # Children may still hold the adapter's working directory during termination.
-            deadline = monotonic() + self.TERMINATION_GRACE
+            # Accounting can reach zero before a terminating child releases its working directory.
+            for member in members:
+                remaining_ms = max(0, int((deadline - monotonic()) * 1000))
+                if _winapi.WaitForSingleObject(member, remaining_ms) != _winapi.WAIT_OBJECT_0:
+                    return False
             counts = self.Accounting()
             while monotonic() < deadline and self.kernel.QueryInformationJobObject(
                     self.handle, self.ACCOUNTING_INFORMATION_CLASS, ctypes.byref(counts), ctypes.sizeof(counts), None):
                 if not counts.active_processes:
-                    return True
+                    return captured
                 sleep(self.TERMINATION_POLL)
             return False
         finally:
+            for member in members:
+                _winapi.CloseHandle(member)
             self.kernel.CloseHandle(self.handle)
 
 
