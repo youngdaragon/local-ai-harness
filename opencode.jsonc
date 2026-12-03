@@ -1,0 +1,14 @@
+{
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "update": "disable",
+  "policies": [
+    { "action": "provider.use", "effect": "deny", "resource": "*" },
+    { "action": "provider.use", "effect": "allow", "resource": "opencode" }
+  ],
+  "agents": {
+    "build": {
+      "mode": "primary",
+      "system": "For file-based operational requests, first read skills/local-workloads/SKILL.md from this project's root. Follow its single-task or compound-request procedure before collecting evidence. Use this checkout's harness.py. Use only opencode/deepseek-v4.1-flash-free for OpenCode chat and Orca workers. If that model or a required capability is unavailable, report it and keep paid fallback disabled. On dispatch or wake, follow the Orca preamble and resume the existing assignment or request."
+    }
+  }
+}
