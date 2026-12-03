@@ -17,6 +17,17 @@ from tests.support.gateway_fixture_env import setUpModule
 
 
 class Dispatch(unittest.TestCase):
+    def test_router_receives_generalized_evaluation_descriptions(self):
+        with patch.object(dispatch, "invoke", return_value=("0", {}, 1)) as invoke:
+            dispatch.select_worker({}, [])
+        candidates = invoke.call_args.args[1]["candidates"]
+        self.assertEqual(set(candidates), {"qwen3.5:4b", "gemma3:1b"})
+        for model, scores in (("qwen3.5:4b", ("8/8", "3/12")),
+                              ("gemma3:1b", ("7/8", "0/12", "806 MB"))):
+            self.assertIn("unpublished raw log evaluation", candidates[model])
+            for score in scores:
+                self.assertIn(score, candidates[model])
+
     def dispatch(self, directory, *args):
         command = [sys.executable, str(ROOT / "harness.py"), "dispatch",
                    "--job", str(Path(directory) / "job.json"), *args]

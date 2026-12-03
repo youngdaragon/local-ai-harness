@@ -45,19 +45,28 @@ Orca에서 이 저장소를 열고 새 **OpenCode 2 채팅**을 시작합니다.
 
 Orca 채팅이 공통 부모 아래 워커를 실행하고 원래 채팅에 회신을 연결합니다. 독립 실행형 OpenCode 터미널에서는 이 회신 경로가 제공되지 않을 수 있습니다.
 
-### cuteclaw 홈 채팅
+### Orca 봇 홈 채팅
 
-로그 분석부터 양식 보고서까지 11종 업무는 [local-workloads 홈 스킬](../skills/local-workloads/SKILL.md)을 아래와 같은 방식으로 `cuteclaw/skills/local-workloads/SKILL.md`에 설치합니다. 새 홈 채팅에 파일이나 폴더를 첨부하고 “이 로그에서 요청 A의 종료 사유와 첨부 코드에서 그 사유가 발생하는 조건을 찾아줘”처럼 요청하세요. 독립 근거를 맡은 Orca 워커들의 답은 출처와 dispatch ID를 포함해 한 답변으로 돌아옵니다.
+로그 분석부터 양식 보고서까지 11종 업무는 [local-workloads 홈 스킬](../skills/local-workloads/SKILL.md)을 아래와 같은 방식으로 본인의 봇 홈 아래 `skills/local-workloads/SKILL.md`에 설치합니다. 새 홈 채팅에 파일이나 폴더를 첨부하고 “이 로그에서 요청 A의 종료 사유와 첨부 코드에서 그 사유가 발생하는 조건을 찾아줘”처럼 요청하세요. 독립 근거를 맡은 Orca 워커들의 답은 출처와 dispatch ID를 포함해 한 답변으로 돌아옵니다.
 
-주문·입금 대조에는 기존 [정산 스킬](../skills/order-payment-reconciliation/SKILL.md)을 사용합니다. 로컬 main에서 두 스킬을 설치한 후 새 cuteclaw 채팅을 엽니다.
+주문·입금 대조에는 기존 [정산 스킬](../skills/order-payment-reconciliation/SKILL.md)을 사용합니다.
+
+봇 호스트에서 하네스 저장소 루트를 열고 아래 명령을 실행하세요. 안내가 나오면 본인의 Orca 봇 이름을 입력합니다.
 
 ```powershell
+$repo = (Get-Location).Path
+$botName = Read-Host 'Orca 봇 이름'
+if (-not $botName -or -not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".orca/bots/$botName/bot.json") -PathType Leaf)) {
+    throw '해당 이름의 Orca 봇을 찾을 수 없습니다.'
+}
 foreach ($name in 'local-workloads', 'order-payment-reconciliation') {
-    $skillDir = Join-Path $env:USERPROFILE ".orca/bots/cuteclaw/skills/$name"
+    $skillDir = Join-Path $env:USERPROFILE ".orca/bots/$botName/skills/$name"
     New-Item -ItemType Directory -Force $skillDir | Out-Null
-    Copy-Item -LiteralPath "C:/DEV/local-ai-harness/skills/$name/SKILL.md" -Destination $skillDir
+    Copy-Item -LiteralPath (Join-Path $repo "skills/$name/SKILL.md") -Destination $skillDir
 }
 ```
+
+복사한 두 스킬의 예시 체크아웃 경로 `C:/DEV/local-ai-harness`를 봇 호스트의 실제 절대 경로로 바꾸세요.
 
 CSV·XLSX를 첨부하고 어떤 파일 또는 시트가 주문과 입금인지 알려 주세요. 예를 들어 “첫 파일 Orders 시트에 청구한 금액과 두 번째 파일에서 받은 금액이 어디서 어긋나는지 알려줘”라고 요청할 수 있습니다. 봇은 `reconcile --details`로 두 입력을 병렬 검증한 후 주문별 차액, 배정 근거, 미배정 금액과 오류를 한 답에 담습니다.
 
