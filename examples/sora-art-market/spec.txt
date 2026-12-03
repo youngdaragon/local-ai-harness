@@ -1,0 +1,28 @@
+Spec: parse_won(text: str) -> int
+
+Pure function (no I/O, no globals). Parse a Korean won amount string into an int.
+
+Rules
+1. Strip surrounding whitespace.
+2. Accepted shape, in this order: [-][₩]digits[원]
+3. '-' is allowed only as the very first character (refunds).
+4. Commas are allowed only as thousands separators (groups of 3).
+5. No decimals, no inner spaces, no other characters.
+6. Non-str input -> TypeError. Any other invalid input -> ValueError.
+
+Examples
+parse_won('45,000원')     -> 45000
+parse_won('₩15,000')      -> 15000
+parse_won('  3000 ')      -> 3000
+parse_won('1,000,000원')  -> 1000000
+parse_won('0')            -> 0
+parse_won('-5,000')       -> -5000
+parse_won('-₩5,000')      -> -5000
+parse_won('₩-5,000')      -> ValueError
+parse_won('')             -> ValueError
+parse_won('원')           -> ValueError
+parse_won('12.5')         -> ValueError
+parse_won('4,50,00')      -> ValueError
+parse_won(',000')         -> ValueError
+parse_won('45 000')       -> ValueError
+parse_won(45000)          -> TypeError
