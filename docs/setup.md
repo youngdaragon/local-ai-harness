@@ -4,7 +4,7 @@
 |---|---|
 | 파일을 터미널에서 처리하기 | 아래의 [첫 실행](#python-311로-첫-실행) |
 | Python 프로그램에서 호출하기 | 같은 Python 환경에서 `local_ai_harness.api`를 불러와 `RunResult` 받기. [Python API 예제](python-api.md#첫-호출) |
-| 채팅에 파일을 붙여 요청하기 | [Orca의 cuteclaw 홈 채팅](#orca의-cuteclaw-홈-채팅) 또는 [OpenCode 2 채팅](#opencode-2-채팅) |
+| 채팅에 파일을 붙여 요청하기 | [Orca 봇 홈 채팅](#orca-봇-홈-채팅) 또는 [OpenCode 2 채팅](#opencode-2-채팅) |
 | 로그 결과에 독립 검수 추가하기 | [선택형 검수 어댑터](#로그-검수-어댑터) |
 
 ## Python 3.11로 첫 실행
@@ -72,11 +72,11 @@ python -m pip install --target .runs/laya laya==0.5.3
 python route_laya.py --preload
 ```
 
-## Orca의 cuteclaw 홈 채팅
+## Orca 봇 홈 채팅
 
-이 경로는 저장소의 두 홈 스킬을 사용합니다. [Orca 설치](https://orca.dev/docs/install) 후 봇을 실행할 Windows 호스트에서 지원 에이전트 하나를 설치하고 로그인하세요. 사이드바의 **Bots**에서 `cuteclaw`를 선택하거나, 없으면 그 이름으로 로컬 봇을 만드세요. Orca 계정 로그인은 Slack·GitHub·Linear 연결을 사용할 때 필요합니다. [Orca 봇 만들기](https://orca.dev/docs/bots)
+이 경로는 저장소의 두 홈 스킬을 사용합니다. [Orca 설치](https://orca.dev/docs/install) 후 봇을 실행할 Windows 호스트에서 지원 에이전트 하나를 설치하고 로그인하세요. 사이드바의 **Bots**에서 본인의 봇을 선택하거나 로컬 봇을 만드세요. Orca 계정 로그인은 Slack·GitHub·Linear 연결을 사용할 때 필요합니다. [Orca 봇 만들기](https://orca.dev/docs/bots)
 
-봇 호스트에서 저장소를 열고 [홈 스킬 설치 예제](usage.md#cuteclaw-홈-채팅)로 필요한 `SKILL.md`를 `%USERPROFILE%\.orca\bots\cuteclaw\skills\<스킬 이름>\SKILL.md`에 복사하세요. 주문·입금 대조는 `order-payment-reconciliation`, 그 외 업무는 `local-workloads`를 사용합니다. 예제와 설치본 스킬에 적힌 `C:/DEV/local-ai-harness`는 실제 체크아웃의 절대 경로에 맞추고, GPU를 쓰는 업무라면 그 체크아웃에 `.runs` 폴더를 만들어 두세요. 설치 후 사이드바에서 `cuteclaw` 홈을 열고 새 채팅을 시작해 요청에 쓸 파일만 첨부하세요. [소라 샘플 요청문](../examples/sora-art-market/요청문.md)
+봇 호스트에서 저장소를 열고 [홈 스킬 설치 예제](usage.md#orca-봇-홈-채팅)로 필요한 `SKILL.md`를 `%USERPROFILE%\.orca\bots\<봇 이름>\skills\<스킬 이름>\SKILL.md`에 복사하세요. 주문·입금 대조는 `order-payment-reconciliation`, 그 외 업무는 `local-workloads`를 사용합니다. 예제와 설치본 스킬에 적힌 `C:/DEV/local-ai-harness`는 실제 체크아웃의 절대 경로에 맞추고, GPU를 쓰는 업무라면 그 체크아웃에 `.runs` 폴더를 만들어 두세요. 설치 후 사이드바에서 본인의 봇 홈을 열고 새 채팅을 시작해 요청에 쓸 파일만 첨부하세요. [소라 샘플 요청문](../examples/sora-art-market/요청문.md)
 
 ## OpenCode 2 채팅
 
