@@ -11,7 +11,7 @@ For one workload, run the applicable command yourself. Use the Windows GPU runne
 
 | Owner's goal | Harness arguments after the script path |
 |---|---|
-| Diagnose one request in a log | `run --log FILE --request-id ID --records DIR`, add `--format jsonl` for JSON lines. Return status, abstention and the cited line numbers. |
+| Diagnose one request in a log | `run --log FILE --request-id ID --records DIR`, add `--format jsonl` for JSON lines. Return status, abstention, cited line numbers, `stages.rules.reason` and any `review.reason`. |
 | Translate text | `dispatch --job NEW.json --task translate --input TEXT --source-language SOURCE --target-language TARGET` |
 | Answer a question about an image | `dispatch --job NEW.json --task vision --input PNG_OR_JPEG --prompt QUESTION` |
 | Generate Python from requirements | `dispatch --job NEW.json --task codegen --input SPEC`. Return the source with Python syntax and model review status. Report functional correctness only against tests actually run. |
