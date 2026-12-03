@@ -2,7 +2,7 @@
 
 [샘플 폴더](../examples/sora-art-market/)에는 합성 입력 15개와 [복사할 요청문 13개](../examples/sora-art-market/요청문.md), [확인 답안](../examples/sora-art-market/정답.md)이 있다. 행사, 인물, 거래와 음성은 모두 가상이다.
 
-2026-12-03에 Windows와 Python 3.11.9 환경에서 새 cuteclaw 채팅 두 개와 별도 CLI로 검증했다. 실연 환경의 체크아웃과 설치된 업무 스킬은 당시 공개 main과 달랐다. 아래는 그 환경에서 관찰한 결과다. [공개 main 기준의 사용법](https://github.com/youngdaragon/local-ai-harness/blob/f77172f8d011dedabd4958281592cebbd6d7f6b9/docs/usage.md)
+2026-12-03에 Windows와 Python 3.11.9 환경에서 새 Orca 봇 채팅 두 개와 별도 CLI로 검증했다. 실연 환경의 체크아웃과 설치된 업무 스킬은 당시 공개 main과 달랐다. 아래는 그 환경에서 관찰한 결과다. [공개 main 기준의 사용법](https://github.com/youngdaragon/local-ai-harness/blob/f77172f8d011dedabd4958281592cebbd6d7f6b9/docs/usage.md)
 
 ## 최초 채팅 실행
 

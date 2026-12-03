@@ -32,15 +32,21 @@
 
 `impact`는 `--root`, `--glob`, ripgrep의 기본 제외 범위 안에서 참조를 찾습니다. `unknown_key`는 설정에 키가 없다는 뜻이고, `no_references`는 검색한 범위에 지원되는 참조를 찾지 못했다는 뜻입니다. 동적 키, 별칭으로 나뉜 접근, 파싱할 수 없는 파일은 Python 인덱싱 검색 범위 밖입니다.
 
-### cuteclaw 홈 채팅
+### Orca 봇 홈 채팅
 
-로그 분석부터 양식 보고서까지 11종 업무는 [local-workloads 홈 스킬](../skills/local-workloads/SKILL.md)을 아래와 같은 방식으로 `cuteclaw/skills/local-workloads/SKILL.md`에 설치합니다. 새 홈 채팅에 파일이나 폴더를 첨부하고 “이 로그에서 요청 A의 종료 사유와 첨부 코드에서 그 사유가 발생하는 조건을 찾아줘”처럼 요청하세요. 독립 근거를 맡은 Orca 워커들의 답은 출처와 dispatch ID를 포함해 한 답변으로 돌아옵니다.
+로그 분석부터 양식 보고서까지 11종 업무는 [local-workloads 홈 스킬](../skills/local-workloads/SKILL.md)을 아래와 같은 방식으로 본인의 봇 홈 아래 `skills/local-workloads/SKILL.md`에 설치합니다. 새 홈 채팅에 파일이나 폴더를 첨부하고 “이 로그에서 요청 A의 종료 사유와 첨부 코드에서 그 사유가 발생하는 조건을 찾아줘”처럼 요청하세요. 독립 근거를 맡은 Orca 워커들의 답은 출처와 dispatch ID를 포함해 한 답변으로 돌아옵니다.
 
-주문·입금 대조에는 기존 [정산 스킬](../skills/order-payment-reconciliation/SKILL.md)을 사용합니다. 로컬 main에서 두 스킬을 설치한 후 새 cuteclaw 채팅을 엽니다.
+주문·입금 대조에는 기존 [정산 스킬](../skills/order-payment-reconciliation/SKILL.md)을 사용합니다. 로컬 main에서 두 스킬을 설치한 후 본인의 봇에서 새 채팅을 엽니다.
+
+봇의 실제 이름을 입력한 뒤 실행하세요.
 
 ```powershell
+$botName = Read-Host 'Orca 봇 이름'
+if (-not $botName -or -not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".orca/bots/$botName/bot.json") -PathType Leaf)) {
+    throw '해당 이름의 Orca 봇을 찾을 수 없습니다.'
+}
 foreach ($name in 'local-workloads', 'order-payment-reconciliation') {
-    $skillDir = Join-Path $env:USERPROFILE ".orca/bots/cuteclaw/skills/$name"
+    $skillDir = Join-Path $env:USERPROFILE ".orca/bots/$botName/skills/$name"
     New-Item -ItemType Directory -Force $skillDir | Out-Null
     Copy-Item -LiteralPath "C:/DEV/local-ai-harness/skills/$name/SKILL.md" -Destination $skillDir
 }
