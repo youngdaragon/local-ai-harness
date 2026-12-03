@@ -386,6 +386,60 @@ class ReviewerRegressions(unittest.TestCase):
             sleep(1.25)
             self.assertFalse(remaining.exists())
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows Job Objects")
+    def test_reviewer_process_cannot_start_child_before_job_assignment(self):
+        from time import sleep
+        from local_ai_harness.providers.transports import WindowsProcessJob, run_bounded
+
+        with TemporaryDirectory() as directory:
+            started = Path(directory) / "started"
+            child = (f"from pathlib import Path; from time import sleep; Path({str(started)!r}).touch(); "
+                     "sleep(2)")
+            adapter = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+            assign = WindowsProcessJob.assign
+            started_before_assignment = False
+
+            def delay_assignment(job, process):
+                nonlocal started_before_assignment
+                deadline = monotonic() + 1
+                while not started.exists() and monotonic() < deadline:
+                    sleep(0.01)
+                started_before_assignment = started.exists()
+                assign(job, process)
+
+            with patch.object(WindowsProcessJob, "assign", delay_assignment):
+                code, _ = run_bounded([sys.executable, "-c", adapter], b"", 1.2, 8192, kill_tree=True)
+            self.assertEqual(code, "timeout")
+            self.assertTrue(started.exists())
+            self.assertFalse(started_before_assignment)
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows Job Objects")
+    def test_windows_job_reports_cleanup_failure_if_member_is_still_running(self):
+        from local_ai_harness.providers.transports import WindowsProcessJob
+
+        with subprocess.Popen([sys.executable, "-c", "from time import sleep; sleep(10)"]) as member:
+            try:
+                job = WindowsProcessJob()
+                query = job.kernel.QueryInformationJobObject
+
+                def zero_active_processes(handle, info_class, *args):
+                    if info_class == job.ACCOUNTING_INFORMATION_CLASS:
+                        return True  # Leave the zero-initialized accounting result untouched.
+                    return query(handle, info_class, *args)
+
+                try:
+                    job.assign(member)
+                except OSError:
+                    job.close(cancel=False)
+                    raise
+                # Model termination returning before the member's process handle is signaled.
+                with patch.object(job.kernel, "TerminateJobObject", return_value=True), \
+                        patch.object(job.kernel, "QueryInformationJobObject", side_effect=zero_active_processes):
+                    self.assertFalse(job.close(cancel=True))
+                self.assertIsNone(member.poll())
+            finally:
+                member.kill()
+
     def test_opencode_adapter_has_one_laya_evaluation_and_one_backend_start(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
