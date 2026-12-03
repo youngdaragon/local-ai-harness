@@ -16,8 +16,8 @@ from local_ai_harness.results import RunResult
 from local_ai_harness.tasks import codegen, document_task
 
 WORKERS = {
-    "qwen3.5:4b": "v1 nested JSONL verification 8/8; cuteclaw raw log exact match 3/12",
-    "gemma3:1b": "v1 nested JSONL verification 7/8; cuteclaw raw log exact match 0/12; 806 MB",
+    "qwen3.5:4b": "v1 nested JSONL verification 8/8; unpublished raw log evaluation exact match 3/12",
+    "gemma3:1b": "v1 nested JSONL verification 7/8; unpublished raw log evaluation exact match 0/12; 806 MB",
 }
 OLLAMA_PORT = 11434
 REVIEW_TIMEOUT = 50
