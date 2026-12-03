@@ -44,7 +44,7 @@ python harness.py minutes --audio examples/sora-art-market/meeting.wav --languag
 
 ### Ollama
 
-[Ollama 설치](https://ollama.com/download) 후 앱이나 시스템 서비스로 실행하세요. 서버가 아직 실행 중이 아니면 별도 터미널에서 `ollama serve`를 실행합니다. 하네스는 기본적으로 `127.0.0.1:11434`에 연결합니다. 로컬 실행에는 Ollama 계정이 필요 없습니다.
+[Ollama 설치](https://ollama.com/download) 후 앱이나 시스템 서비스로 실행하세요. 서버가 아직 실행 중이 아니면 별도 터미널에서 `ollama serve`를 실행합니다. 이 가이드의 하네스 명령과 로컬 검수 어댑터는 `127.0.0.1:11434`를 사용합니다. 로컬 실행에는 Ollama 계정이 필요 없습니다.
 
 | 업무 | 내려받을 태그 |
 |---|---|
@@ -57,10 +57,10 @@ python harness.py minutes --audio examples/sora-art-market/meeting.wav --languag
 | 도서관 예제의 코드 생성 | `ornith-1.5:9b` |
 | OpenCode 어댑터의 로컬 검수 | `gemma4:12b` |
 
-필요한 각 태그를 `ollama pull 태그`로 받습니다. 예를 들어 기본 로그 검수 모델을 받으려면 `ollama pull qwen3.5:4b`를 실행하세요. 태그는 같은 이름으로 갱신될 수 있습니다. 저장소 루트에서 실제 [모델 목록 API](https://docs.ollama.com/api/tags)를 읽고, 내려받은 모델의 `name`·전체 `digest`가 소스의 `MODELS` 또는 `TASK_MODELS`와 일치하며 `remote_model`·`remote_host`가 비어 있는지 확인하세요. 아래에서 필요한 태그가 `True`로 표시되어야 합니다. [고정 다이제스트와 검증 함수](../local_ai_harness/providers/transports.py)
+필요한 각 태그를 `ollama pull 태그`로 받습니다. 예를 들어 기본 로그 검수 모델을 받으려면 `ollama pull qwen3.5:4b`를 실행하세요. 저장소 루트에서 아래 명령을 실행하면 [모델 목록 API](https://docs.ollama.com/api/tags)의 `name`·전체 `digest`가 소스의 고정값과 일치하고 `remote_model`·`remote_host`가 비어 있는 모델을 `True`로 표시합니다. 필요한 태그가 `False`이면 `ollama list`로 설치 여부를 확인하세요. 설치된 태그의 다이제스트가 바뀌었거나 원격 모델이면 하네스가 모델 호출을 거절합니다. 일치하는 로컬 모델을 확보할 때까지 규칙 기반 업무를 사용할 수 있습니다. [고정 다이제스트와 검증 함수](../local_ai_harness/providers/transports.py)
 
 ```sh
-python -c 'from local_ai_harness.providers.transports import MODELS, TASK_MODELS, approved_local_tag, local_json; tags = local_json("GET", 11434, "/api/tags"); print(*(f"{tag}: {approved_local_tag(tags, tag, digest)}" for tag, digest in (MODELS | TASK_MODELS).items()), sep=chr(10))'
+python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS, approved_local_tag, local_json; tags = local_json('GET', 11434, '/api/tags'); print(*(f'{tag}: {approved_local_tag(tags, tag, digest)}' for tag, digest in (MODELS | TASK_MODELS).items()), sep=chr(10))"
 ```
 
 ### Laya
@@ -93,7 +93,7 @@ OpenCode는 저장소를 열어 대화하거나 아래 어댑터를 실행하는
 | Grok Build CLI (`grok`) | [설치와 로그인](https://docs.grok.com/build/overview#install) · `grok`에서 브라우저 인증, 원격에서는 `grok login --device-auth`. 자동화에는 `XAI_API_KEY` 방식도 있습니다. | 사용자 어댑터가 `grok`을 호출하고 판정을 변환 |
 | GitHub Copilot CLI (`copilot`) | [설치](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) · `copilot`에서 `/login`. [자동화와 계정 인증](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | 사용자 어댑터가 `copilot`을 호출하고 판정을 변환 |
 
-위 CLI의 설치와 로그인은 해당 도구를 단독으로 사용할 때의 절차입니다. `argv`의 첫 항목은 어댑터 실행 파일의 절대 경로(Windows는 `.exe`)여야 합니다. 직접 연결할 때는 어댑터가 표준 입력의 검수 JSON을 읽고 표준 출력으로 하네스 판정 JSON을 반환하도록 작성하세요. `run`은 검증 결과의 `reviewed` 또는 `denied`·`quota`·`auth_required`를, 로그 `dispatch`는 `approved`·`revise`·`denied`·`quota`·`auth_required`를 받습니다. 어댑터는 임시 작업 디렉터리와 제한된 환경에서 실행됩니다. 사용자 홈과 인증 환경 변수가 자동 전달되지 않으므로 커스텀 어댑터에서 인증을 별도로 준비하세요. 공급자별 이용 조건과 비용은 해당 계정에서 확인하세요. [run 판정 형식](../local_ai_harness/log_analysis.py#L206) · [dispatch 판정 형식](../local_ai_harness/dispatch/runner.py#L172) · [어댑터 환경](../local_ai_harness/providers/transports.py#L37)
+위 CLI의 설치와 로그인은 해당 도구를 단독으로 사용할 때의 절차입니다. `argv`의 첫 항목은 어댑터 실행 파일의 절대 경로(Windows는 `.exe`)여야 합니다. 직접 연결할 때는 어댑터가 표준 입력의 검수 JSON을 읽고 표준 출력으로 하네스 판정 JSON을 반환하도록 작성하세요. `run`은 `outcome: reviewed`에 `result`의 판정과 근거 행을 요구하며 `denied`·`quota`·`auth_required`도 받습니다. 로그 `dispatch`는 `approved`·`revise`·`denied`·`quota`·`auth_required`를 받으며 `revise`에 사유가 필요합니다. 어댑터는 임시 작업 디렉터리와 제한된 환경에서 실행됩니다. 사용자 홈과 인증 환경 변수가 자동 전달되지 않으므로 커스텀 어댑터에서 인증을 별도로 준비하세요. 공급자별 이용 조건과 비용은 해당 계정에서 확인하세요. [run 판정 형식](../local_ai_harness/log_analysis.py#L242) · [dispatch 판정 형식](../local_ai_harness/dispatch/runner.py#L186) · [어댑터 환경](../local_ai_harness/providers/transports.py#L37)
 
 동봉 OpenCode 어댑터로 로컬 로그 검수를 설정하려면 아래 경로를 실제 절대 경로로 바꾸고 `reviewers.json`으로 저장하세요. Windows에서는 `python.exe`와 독립 `opencode.exe` 경로를 지정합니다. Ollama 로그 모델, `gemma4:12b`, Laya를 준비한 뒤 합성 로그로 실행하세요.
 
@@ -107,4 +107,4 @@ OpenCode는 저장소를 열어 대화하거나 아래 어댑터를 실행하는
 python harness.py dispatch --job .runs/setup-review.json --log fixtures/nested-example.jsonl --format jsonl --request-id demo-1 --reviewers reviewers.json
 ```
 
-같은 예제를 새 작업으로 다시 실행하려면 다른 `--job` 파일을 지정하세요. 작업 JSON의 `reviews`와 `reason`에서 검수 여부를 확인할 수 있습니다. [동봉 OpenCode 어댑터](../local_ai_harness/providers/review_opencode.py)
+OpenCode Console로 로그 검수 자료를 보내려면 위 `argv`에서 `opencode.exe` 경로 뒤에 `"--console"`을 마지막 항목으로 추가하세요. 같은 예제를 다시 실행할 때는 다른 `--job` 파일을 지정하고 작업 JSON의 `reviews`와 `reason`에서 승인 또는 보류 사유를 확인하세요. 검수 한도 안에 어댑터 판정을 받지 못하면 로컬 워커가 로그를 판정했어도 종료 코드 `2`로 보류될 수 있습니다. [동봉 OpenCode 어댑터](../local_ai_harness/providers/review_opencode.py)
