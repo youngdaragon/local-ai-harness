@@ -34,7 +34,7 @@
 
 ### OpenCode 2 채팅
 
-Orca에서 이 저장소를 열고 새 **OpenCode 2 채팅**을 시작합니다. 저장소의 `opencode.jsonc`가 운영 스킬을 연결하고 챗과 워커에 `opencode/deepseek-v4.1-flash-free`를 지정합니다. 파일은 첨부하거나 경로를 적습니다. 일반 사용자 설정 파일을 수정할 필요는 없습니다.
+Orca에서 이 저장소를 열고 새 **OpenCode 2 채팅**을 시작합니다. 저장소의 `opencode.jsonc`가 운영 스킬을 연결하고 채팅과 워커에 `opencode/deepseek-v4.1-flash-free`를 지정합니다. 파일은 첨부하거나 경로를 적습니다. 일반 사용자 설정 파일을 수정할 필요는 없습니다. 검증 환경은 Windows의 Orca 1.4.286, OpenCode 2.4.2, Python 3.11.9입니다.
 
 | 작업 | 시작 문장 |
 |---|---|
