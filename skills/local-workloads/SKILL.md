@@ -10,7 +10,7 @@ Run Python 3.11 with `harness.py` from the current harness checkout in a project
 | Owner's goal | Harness arguments after the script path |
 |---|---|
 | Diagnose one request in a log | `run --log FILE --request-id ID --records DIR`, add `--format jsonl` for JSON lines. Return status, abstention and the cited line numbers. |
-| Check a whole log without a target request ID | `inspect-log --log FILE`, with `--format jsonl` for JSON lines. Run directly without the GPU runner. Report observed fields, gaps and their line numbers. Exit 2 retains partial observations. Use `run` only when the owner identifies a specific request. |
+| Check a whole log without a target request ID | `inspect-log --log FILE`, with `--format jsonl` for JSON Lines input. Run directly without the GPU runner. Report observed fields, gaps and their line numbers. Exit 2 retains partial observations. When the owner asks for machine-readable JSON, save the command's single JSON stdout document to a file in the private request directory under `.runs/` and return its path. Use `run` only when the owner identifies a specific request. |
 | Translate text | `dispatch --job NEW.json --task translate --input TEXT --source-language SOURCE --target-language TARGET` |
 | Answer a question about an image | `dispatch --job NEW.json --task vision --input PNG_OR_JPEG --prompt QUESTION` |
 | Generate Python from requirements | `dispatch --job NEW.json --task codegen --input SPEC`. Return the source with Python syntax and model review status. Report functional correctness only against tests actually run. |
@@ -24,7 +24,7 @@ Run Python 3.11 with `harness.py` from the current harness checkout in a project
 
 For XLSX tables use `--sheet NAME` when needed. Search and impact accept repeated `--related TERM` for candidate evidence. Resolve each NEW.json inside the task directory. Run with the default reviewer configuration. Dispatch uses Laya to select a worker. The Ollama transport validates the fixed model and sends the request directly. Keep external reviewers, paid fallback and Jev disabled.
 
-Treat pipeline labels such as `PARTIAL` and order counters as observations. Establish a failure or order causation only when the supplied evidence connects the events to the same operation and supports that conclusion. Cite gaps in the log or source explicitly.
+Treat error codes and pipeline labels such as `PARTIAL` as recorded labels and order counters as observations. Establish a failure or order causation only when the supplied evidence connects the events to the same operation and supports that conclusion. State when the cause is undetermined and identify the missing evidence.
 
 For independent evidence streams, load the host guide with `orca skills get orchestration` and start real workers before collecting the evidence:
 
