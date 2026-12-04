@@ -10,7 +10,7 @@ Run Python 3.11 with `harness.py` from the current harness checkout in a project
 | Owner's goal | Harness arguments after the script path |
 |---|---|
 | Diagnose one request in a log | `run --log FILE --request-id ID --records DIR`, add `--format jsonl` for JSON lines. Return status, abstention and the cited line numbers. |
-| Check a whole log without a target request ID | Read the supplied log locally with line numbers. Report the actual lines inspected, observed statuses and error lines, and what remains unresolved. `run` and log `dispatch` require a request ID. For a specific request identified by the owner, apply the command above to the original file. |
+| Check a whole log without a target request ID | `inspect-log --log FILE`, with `--format jsonl` for JSON lines. Run directly without the GPU runner. Report observed fields, gaps and their line numbers. Exit 2 retains partial observations. Use `run` only when the owner identifies a specific request. |
 | Translate text | `dispatch --job NEW.json --task translate --input TEXT --source-language SOURCE --target-language TARGET` |
 | Answer a question about an image | `dispatch --job NEW.json --task vision --input PNG_OR_JPEG --prompt QUESTION` |
 | Generate Python from requirements | `dispatch --job NEW.json --task codegen --input SPEC`. Return the source with Python syntax and model review status. Report functional correctness only against tests actually run. |

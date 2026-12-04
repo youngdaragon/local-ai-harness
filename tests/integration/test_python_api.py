@@ -5,11 +5,109 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from tests.support import ROOT
 
 
 class LogAPI(unittest.TestCase):
+    def test_inspect_log_preserves_observations_without_inferring_causality(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "input.log"
+            original = (b"pipeline=ingest status=PARTIAL skipped=8\r\n"
+                        b"\r\n"
+                        b"service=orders planned=1 pending=1 accepted=0\r\n"
+                        b"event=request_end outcome=failed\r\n"
+                        b"2026-12-04 waiting for an update\r\n")
+            source.write_bytes(original)
+            cli = subprocess.run(
+                [sys.executable, str(ROOT / "harness.py"), "inspect-log", "--log", str(source)],
+                cwd=root, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(cli.returncode, 2, cli.stderr)
+            self.assertEqual(cli.stderr, "")
+
+            from local_ai_harness.api import inspect_log
+            with patch("local_ai_harness.log_analysis._save_record", side_effect=AssertionError("writes a run record")), \
+                 patch("local_ai_harness.providers.gateway.call", side_effect=AssertionError("calls a model")):
+                result = inspect_log(log=source)
+            self.assertEqual((result.status, result.exit_code), ("hold", 2))
+            self.assertEqual(result.payload, json.loads(cli.stdout))
+            self.assertEqual(result.payload, {
+                "result": {
+                    "format": "kv", "line_count": 5,
+                    "observations": [
+                        {"line": 1, "fields": {"pipeline": "ingest", "status": "PARTIAL", "skipped": "8"}},
+                        {"line": 3, "fields": {"service": "orders", "planned": "1", "pending": "1", "accepted": "0"}},
+                        {"line": 4, "fields": {"event": "request_end", "outcome": "failed"}},
+                        {"line": 5, "text": "2026-12-04 waiting for an update"},
+                    ],
+                    "gaps": [
+                        {"line": 4, "missing_fields": ["req", "error"]},
+                        {"line": 5, "reason": "unparsed_line"},
+                    ],
+                    "uncertainty": ["causality_not_assessed"],
+                },
+                "model_calls": 0,
+            })
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(list(root.iterdir()), [source])
+
+    def test_inspect_log_handles_nested_jsonl_and_empty_input(self):
+        from local_ai_harness.api import inspect_log
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.jsonl"
+            path.write_text('{"req":"a","event":"request_end","result":{"outcome":"ok"}}\n'
+                            '{"req":"b","event":"request_end","result":{"outcome":"failed"}}\n'
+                            '{"event":"request_end","result":[],"outcome":"failed"}\n'
+                            'null\n'
+                            '{"req":"d","event":"request_end","outcome":"failed","error":"REDACTED"}\n'
+                            '{"value":1e400}\n', encoding="utf-8")
+            result = inspect_log(log=path, log_format="jsonl")
+            self.assertEqual((result.status, result.payload["model_calls"]), ("hold", 0))
+            self.assertEqual(result.payload["result"]["gaps"], [
+                {"line": 2, "missing_fields": ["result.error"]},
+                {"line": 3, "reason": "invalid_result", "missing_fields": ["req"]},
+                {"line": 4, "reason": "unparsed_line"},
+                {"line": 5, "unavailable_fields": ["error"]},
+                {"line": 6, "reason": "unparsed_line"},
+            ])
+            self.assertEqual(result.payload["result"]["observations"][0]["fields"]["result"], {"outcome": "ok"})
+            path.write_text("\n  \n", encoding="utf-8")
+            result = inspect_log(log=path, log_format="jsonl")
+            self.assertEqual(result.status, "hold")
+            self.assertEqual(result.payload["result"]["gaps"], [{"reason": "no_observations"}])
+
+    def test_inspect_log_preserves_kv_result_as_an_ordinary_field(self):
+        from local_ai_harness.api import inspect_log
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "input.log"
+            path.write_text("req=a event=request_end outcome=ok result=recorded\n", encoding="utf-8")
+            result = inspect_log(log=path)
+            self.assertEqual((result.status, result.payload["result"]["gaps"]), ("ok", []))
+            self.assertEqual(result.payload["result"]["observations"][0]["fields"]["result"], "recorded")
+
+    def test_inspect_log_rejects_unsupported_or_unreadable_inputs(self):
+        from local_ai_harness.api import inspect_log
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            file = root / "bad.log"
+            file.write_bytes(b"\xff")
+            for path, log_format, error in [
+                (root / "missing.log", "kv", "unreadable_input"),
+                (file, "text", "invalid_format"),
+                (file, "kv", "unreadable_or_invalid_input"),
+            ]:
+                with self.subTest(error=error):
+                    result = inspect_log(log=path, log_format=log_format)
+                    self.assertEqual((result.status, result.payload), ("error", {"error": error}))
+            file.write_bytes(b"x" * (256 * 1024 + 1))
+            self.assertEqual(inspect_log(log=file).payload, {"error": "input_limit"})
+
     def test_log_result_records_and_worker_match_cli(self):
         from local_ai_harness.api import analyze_log
         from local_ai_harness.paths import module_command

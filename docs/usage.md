@@ -59,7 +59,9 @@ foreach ($name in 'local-workloads', 'order-payment-reconciliation') {
 
 봇의 실행 에이전트가 OpenCode 2라면 [entrypoint.md](../skills/local-workloads/entrypoint.md)도 봇 홈의 `skills/local-workloads/`에 복사하세요. 봇 홈의 `opencode.json` 또는 기존 `opencode.jsonc`에 [저장소의 예제](../opencode.json)와 같이 `skills`와 `instructions` 경로를 추가합니다. 실행 디렉터리가 봇 홈과 다르면 봇 홈 아래의 절대 경로를 사용하세요. 봇 홈에서 실행한 `opencode api skill.list`의 `data`가 처음에 비어 있으면 같은 서비스가 초기화된 뒤 한 번 더 확인하세요. [OpenCode 스킬 검색 경로](https://opencode.ai/docs/skills)
 
-요청 ID 없이 로그 전체를 점검할 때는 원본에서 확인한 상태와 행을 답변에 인용합니다. 하네스의 로그 `run`과 `dispatch`는 요청 ID를 받습니다. `PARTIAL`이나 주문 집계만으로 장애나 주문 결과의 원인을 판단할 수 없습니다.
+요청 ID 없이 로그 전체를 점검하려면 하네스 체크아웃 루트에서 `python harness.py inspect-log --log FILE`을 실행하세요. 봇 홈에서 실행할 때는 `harness.py`와 로그 원본의 절대 경로를 사용합니다. JSONL은 `--format jsonl`을 추가합니다. 256 KiB 이하의 UTF-8 원본에서 행 번호, 관측값과 누락을 반환하며 모델 호출과 실행 기록 저장 없이 완료됩니다. 종료 코드 2이면 해석할 수 없는 행이나 누락이 있어도 관측값은 JSON에 남습니다. `PARTIAL`이나 주문 집계만으로 장애나 주문 결과의 원인을 판단할 수 없습니다. 특정 요청 판정은 기존 `run`과 로그 `dispatch`에 요청 ID를 전달합니다.
+
+OpenCode 터미널에서는 입력란의 `!`로 셸 모드에 들어가 같은 명령의 JSON을 바로 확인할 수 있습니다. 자연어 채팅에서는 실제 `inspect-log` 호출과 답변의 근거를 함께 확인하세요. [OpenCode 셸 모드](https://opencode.ai/docs/cli/tui/#shell)
 
 CSV·XLSX를 첨부하고 어떤 파일 또는 시트가 주문과 입금인지 알려 주세요. 예를 들어 “첫 파일 Orders 시트에 청구한 금액과 두 번째 파일에서 받은 금액이 어디서 어긋나는지 알려줘”라고 요청할 수 있습니다. 봇은 `reconcile --details`로 두 입력을 병렬 검증한 후 주문별 차액, 배정 근거, 미배정 금액과 오류를 한 답에 담습니다.
 

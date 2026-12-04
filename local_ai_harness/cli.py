@@ -4,7 +4,7 @@ from pathlib import Path
 
 from local_ai_harness.api import (
     AssignRequest, DedupRequest, ImpactRequest, MinutesRequest, ReconcileRequest,
-    ReportRequest, SearchRequest, analyze_log, dispatch, run_workload,
+    ReportRequest, SearchRequest, analyze_log, dispatch, inspect_log, run_workload,
 )
 from local_ai_harness.dispatch.task_runner import WORKERS
 from local_ai_harness.log_analysis import MODEL, evaluate_logs
@@ -91,6 +91,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     add_workload_commands(commands)
     add_dispatch_command(commands)
+    inspect = commands.add_parser("inspect-log", help="read the whole log without a request ID or a model")
+    inspect.add_argument("--log", type=Path, required=True)
+    inspect.add_argument("--format", choices=("kv", "jsonl"), default="kv")
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -115,6 +118,8 @@ def main(argv=None):
         result = dispatch(**options)
     elif args.command == "eval":
         result = evaluate_logs(args.ollama, args.ollama_timeout, args.records)
+    elif args.command == "inspect-log":
+        result = inspect_log(log=args.log, log_format=args.format)
     else:
         result = analyze_log(log=args.log, request_id=args.request_id, log_format=args.format,
                              model=args.model, free_config=args.free_config, records=args.records,

@@ -1,6 +1,6 @@
 """Public, in-process Python interface for the local AI harness."""
 from local_ai_harness.dispatch.runner import dispatch
-from local_ai_harness.log_analysis import analyze_log
+from local_ai_harness.log_analysis import analyze_log, inspect_log
 from local_ai_harness.results import RunResult
 from local_ai_harness.tasks.workloads import (
     AssignRequest, DedupRequest, ImpactRequest, MinutesRequest, ReconcileRequest,
@@ -9,5 +9,6 @@ from local_ai_harness.tasks.workloads import (
 
 __all__ = [
     "AssignRequest", "DedupRequest", "ImpactRequest", "MinutesRequest", "ReconcileRequest",
-    "ReportRequest", "RunResult", "SearchRequest", "WorkloadRequest", "analyze_log", "dispatch", "run_workload",
+    "ReportRequest", "RunResult", "SearchRequest", "WorkloadRequest", "analyze_log", "dispatch", "inspect_log",
+    "run_workload",
 ]

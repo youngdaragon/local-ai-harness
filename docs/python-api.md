@@ -33,6 +33,12 @@ with TemporaryDirectory() as directory:
 
 ## 로그 분석
 
+`inspect_log(log=..., log_format="kv")`
+
+- 요청 ID 없이 256 KiB 이하 UTF-8 로그의 전체 범위를 읽습니다. `log_format`은 `kv` 또는 `jsonl`입니다. 모델을 호출하거나 실행 기록을 만들지 않습니다.
+- `payload["result"]`의 `observations`는 빈 행을 제외한 원문 순서대로 1부터 시작하는 `line`과 관측된 `fields`를 담습니다. 파싱할 수 없는 행에는 `text`를 반환합니다. `line_count`는 빈 행을 포함합니다.
+- `gaps`에는 파싱 실패, 잘못된 JSONL 종료 결과, `request_end` 필드 누락, 가려진 오류 값과 관측값 부재를 반환합니다. `gaps`가 비어 있지 않으면 종료 코드 2와 함께 관측값을 보존합니다. 값이 존재하더라도 요청의 성공·실패를 판정하려면 `analyze_log`에 요청 ID를 전달합니다. `uncertainty`에는 인과를 판정하지 않았다는 표시가 있고, `payload["model_calls"]`는 0입니다.
+
 `analyze_log(log=..., request_id=..., log_format="kv", model="qwen3.5:4b", free_config=None, records=..., ollama_timeout=30)`
 
 - `log`는 256 KiB 이하 UTF-8 파일입니다. `request_id`는 1~256자, `log_format`은 `kv` 또는 `jsonl`입니다. 허용 모델은 `qwen3.5:4b`, `gemma3:1b`이며 `ollama_timeout`은 초 단위로 0 초과 60 이하입니다.
