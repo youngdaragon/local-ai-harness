@@ -94,6 +94,7 @@ def main(argv=None):
     inspect = commands.add_parser("inspect-log", help="read the whole log without a request ID or a model")
     inspect.add_argument("--log", type=Path, required=True)
     inspect.add_argument("--format", choices=("kv", "jsonl"), default="kv")
+    inspect.add_argument("--source", type=Path, help="check the availability of one named source file")
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -119,7 +120,7 @@ def main(argv=None):
     elif args.command == "eval":
         result = evaluate_logs(args.ollama, args.ollama_timeout, args.records)
     elif args.command == "inspect-log":
-        result = inspect_log(log=args.log, log_format=args.format)
+        result = inspect_log(log=args.log, log_format=args.format, source=args.source)
     else:
         result = analyze_log(log=args.log, request_id=args.request_id, log_format=args.format,
                              model=args.model, free_config=args.free_config, records=args.records,

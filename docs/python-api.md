@@ -33,11 +33,12 @@ with TemporaryDirectory() as directory:
 
 ## 로그 분석
 
-`inspect_log(log=..., log_format="kv")`
+`inspect_log(log=..., log_format="kv", source=None)`
 
 - 요청 ID 없이 256 KiB 이하 UTF-8 로그의 전체 범위를 읽습니다. `log_format`은 `kv` 또는 `jsonl`입니다. 모델을 호출하거나 실행 기록을 만들지 않습니다.
 - `payload["result"]`의 `observations`는 빈 행을 제외한 원문 순서대로 1부터 시작하는 `line`과 관측된 `fields`를 담습니다. 파싱할 수 없는 행에는 `text`를 반환합니다. `line_count`는 빈 행을 포함합니다.
 - `gaps`에는 파싱 실패, 잘못된 JSONL 종료 결과, `request_end` 필드 누락, 가려진 오류 값과 관측값 부재를 반환합니다. `gaps`가 비어 있지 않으면 종료 코드 2와 함께 관측값을 보존합니다. 값이 존재하더라도 요청의 성공·실패를 판정하려면 `analyze_log`에 요청 ID를 전달합니다. `uncertainty`에는 인과를 판정하지 않았다는 표시가 있고, `payload["model_calls"]`는 0입니다.
+- `log_format`이 유효하고 `source`에 `Path`를 주면 해당 경로의 파일 메타데이터만 확인합니다. `payload["source"]`에는 절대 경로와 `present`, `missing`, `not_file`, `stat_failed` 중 하나를 기록합니다. `present`일 때는 `payload["status"]`를 생략합니다. 그 외에는 소스 때문에 증거 확인이 막혔음을 `payload["status"] = "blocked"`로 표시합니다. 로그를 읽었다면 종료 코드 2로 `RunResult.status == "hold"`입니다. 로그 읽기에 실패하면 소스 상태를 유지하며 종료 코드 1을 반환합니다.
 
 `analyze_log(log=..., request_id=..., log_format="kv", model="qwen3.5:4b", free_config=None, records=..., ollama_timeout=30)`
 

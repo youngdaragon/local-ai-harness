@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from time import monotonic
 
@@ -347,16 +348,34 @@ def _terminal_gap(row, number, log_format):
     return {"line": number, **gap} if gap else None
 
 
-def inspect_log(*, log: Path, log_format: str = "kv") -> RunResult:
+def _source_status(path):
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except (OSError, ValueError):
+        return "stat_failed"
+    return "present" if S_ISREG(mode) else "not_file"
+
+
+def inspect_log(*, log: Path, log_format: str = "kv", source: Path | None = None) -> RunResult:
     """Return line-local observations from a bounded file without inference or side effects."""
     if log_format not in ("kv", "jsonl"):
         return RunResult(1, {"error": "invalid_format"})
+    source_details = {}
+    if source is not None:
+        path = source.absolute()
+        status = _source_status(path)
+        source_details["source"] = {"path": str(path), "status": status}
+        if status != "present":
+            source_details["status"] = "blocked"
+
     try:
         text = read_local(log, INPUT_BYTES)
     except InputError as error:
-        return RunResult(1, {"error": str(error)})
+        return RunResult(1, {"error": str(error), **source_details})
     except (OSError, UnicodeError):
-        return RunResult(1, {"error": "unreadable_or_invalid_input"})
+        return RunResult(1, {"error": "unreadable_or_invalid_input", **source_details})
 
     lines = text.removesuffix("\n").split("\n") if text else []
     observations, gaps = [], []
@@ -378,11 +397,13 @@ def inspect_log(*, log: Path, log_format: str = "kv") -> RunResult:
 
     if not observations:
         gaps.append({"reason": "no_observations"})
-    return RunResult(2 if gaps else 0, {
+    payload = {
         "result": {"format": log_format, "line_count": len(lines), "gaps": gaps,
                    "uncertainty": ["causality_not_assessed"], "observations": observations},
         "model_calls": 0,
-    })
+        **source_details,
+    }
+    return RunResult(2 if gaps or "status" in source_details else 0, payload)
 
 
 def _save_record(directory, entry):
