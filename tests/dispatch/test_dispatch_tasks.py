@@ -54,6 +54,12 @@ class DispatchTasks(unittest.TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append((self.path, body))
                 answer = next(replies, None)
+                if type(answer) is int:
+                    self.send_response(answer)
+                    self.send_header("Retry-After", "0")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"PRIVATE_BODY"}')
+                    return
                 if answer is None:
                     self.send_error(500)
                     return
@@ -117,6 +123,24 @@ class DispatchTasks(unittest.TestCase):
                 self.assertEqual(dispatch(job=api_job, resume=True), result)
                 self.assertEqual(len(calls) - start, 4)
                 self.assertEqual(calls[start:start + 2], calls[start + 2:start + 4])
+
+    def test_local_reviewer_http_error_preserves_zero_retry_delay(self):
+        source = self.directory / "maintenance.txt"
+        source.write_text("기존 백업은 삭제하지 마세요.", encoding="utf-8")
+        self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"), ["Keep the existing backups.", 429])
+        code, report = self.cli("--task", "translate", "--input", str(source),
+                                "--source-language", "Korean", "--target-language", "English")
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "awaiting_approval")
+        review = report["reviews"][0]
+        self.assertEqual((review["outcome"], review["reason"]), ("failed", "http_429"))
+        self.assertEqual(review.get("provider_observation"), {
+            "model": "gemma4:26b-a4b-it-qat", "model_source": "requested",
+            "errors": [{"kind": "provider_rate_limit", "http_status": 429,
+                        "retry_after_ms": 0, "retry_at_ms": None}],
+            "input_tokens": None, "output_tokens": None,
+        })
+        self.assertNotIn("PRIVATE_", json.dumps(report))
 
     def test_translation_is_reviewed_locally_and_resume_reuses_result(self):
         source = self.directory / "maintenance.txt"

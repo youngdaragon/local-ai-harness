@@ -1,5 +1,6 @@
 """Durable, bounded dispatch for local tasks."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
@@ -9,6 +10,7 @@ from time import monotonic
 from local_ai_harness.dispatch import task_runner as dispatch_tasks
 from local_ai_harness.log_analysis import INPUT_BYTES, read_local, result, scan, valid_free_config
 from local_ai_harness.paths import module_command
+from local_ai_harness.providers.observation import ERROR_KINDS, review_observation
 from local_ai_harness.providers.route_laya import resolve_worker
 from local_ai_harness.providers.route_jev import ask_jev, execute_choice
 from local_ai_harness.providers.transports import InputError, adapter_env, run_bounded, strict_json
@@ -21,6 +23,10 @@ WORKERS = {
 }
 OLLAMA_PORT = 11434
 REVIEW_TIMEOUT = 50
+REVIEW_DIAGNOSTICS = (*ERROR_KINDS, "timeout", "invalid_output", "local_catalog_unavailable",
+                      "local_model_unavailable", "invalid_adapter_deadline", "gateway_trace_unavailable",
+                      "launch_failure", "output_limit", "read_failure", "process_isolation_failure",
+                      "process_cleanup_failure")
 CRITERIA = (
     "Use only request_end records whose request ID matches exactly. Return the status "
     "(OK, explicit failure code, or UNKNOWN for missing, redacted or conflicting results), "
@@ -79,6 +85,16 @@ def read_job(path):
                 or not isinstance(worker.get("exit"), str)
                 or not isinstance(worker.get("artifact"), dict)))):
         raise InputError("invalid_job")
+    for entry in job["reviews"]:
+        legacy = entry.pop("response", None)
+        if isinstance(legacy, dict) and "provider_observation" not in entry:
+            steps = legacy.get("token_steps")
+            if isinstance(steps, list) and len(steps) == 1 and isinstance(steps[0], dict):
+                legacy = {"input_tokens": steps[0].get("input"), "output_tokens": steps[0].get("output"), **legacy}
+            entry["provider_observation"] = review_observation(legacy)
+            if entry["outcome"] != "revise" and entry.get("reason") == legacy.get("reason"):
+                if entry.get("reason") not in REVIEW_DIAGNOSTICS:
+                    entry["reason"] = None
     return job
 
 
@@ -194,8 +210,10 @@ def review(config, packet):
     elif outcome == "revise" and not (isinstance(reason, str) and reason.strip()):
         outcome = "failed"
         reason = "missing_revision_reason"
+    elif outcome != "revise" and reason not in REVIEW_DIAGNOSTICS:
+        reason = None
     return {"provider": config["provider"], "outcome": outcome, "reason": reason,
-            "elapsed_ms": ms, "response": answer}
+            "elapsed_ms": ms, "provider_observation": review_observation(answer)}
 
 
 def run_job(path, job, reviewers, resume, retry, use_jev):
@@ -313,6 +331,7 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 entry["model"] = config["model"]
             if config[review_key] in unavailable:
                 entry["retry"] = True
+                entry["retry_started_at"] = datetime.now(timezone.utc).isoformat()
             job["reviews"].append(entry)
             job.update(status="reviewing", reason=None)
             write_job(path, job)

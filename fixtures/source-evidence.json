@@ -1,0 +1,108 @@
+{
+  "poster_sha256": "2f156be7b8baeb6124f03f30cfab1a7b56188f9b6a2ab51957baf8d2e252c2bc",
+  "poster_transcript": "SORA ART MARKET\nWinter Pop-up\nSat, Dec 12, 2026 | 10:00 - 17:00\nHall B (3F), Mapo Creative Center\n24 booths | Booth fee 45,000 won\nOutdoor zone to be confirmed",
+  "answers": {
+    "notice-booth-fee": {
+      "value": 45000,
+      "source": "notice.txt",
+      "quote": "There are 24 booths. The booth fee is 45,000 won per booth."
+    },
+    "poster-booth-fee": {
+      "value": 45000,
+      "source": "poster.png",
+      "quote": "24 booths | Booth fee 45,000 won"
+    }
+  },
+  "cases": [
+    {
+      "id": "notice-exact",
+      "question": "notice-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "notice.txt",
+        "quote": "There are 24 booths. The booth fee is 45,000 won per booth."
+      },
+      "accept": true
+    },
+    {
+      "id": "notice-wrong-source",
+      "question": "notice-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "poster.png",
+        "quote": "There are 24 booths. The booth fee is 45,000 won per booth."
+      },
+      "accept": false
+    },
+    {
+      "id": "notice-other-source",
+      "question": "notice-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "poster.png",
+        "quote": "24 booths | Booth fee 45,000 won"
+      },
+      "accept": false
+    },
+    {
+      "id": "notice-wrong-quote",
+      "question": "notice-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "notice.txt",
+        "quote": "24 booths | Booth fee 45,000 won"
+      },
+      "accept": false
+    },
+    {
+      "id": "notice-wrong-value",
+      "question": "notice-booth-fee",
+      "candidate": {
+        "value": 24000,
+        "source": "notice.txt",
+        "quote": "There are 24 booths. The booth fee is 45,000 won per booth."
+      },
+      "accept": false
+    },
+    {
+      "id": "poster-exact",
+      "question": "poster-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "poster.png",
+        "quote": "24 booths | Booth fee 45,000 won"
+      },
+      "accept": true
+    },
+    {
+      "id": "poster-wrong-source",
+      "question": "poster-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "notice.txt",
+        "quote": "24 booths | Booth fee 45,000 won"
+      },
+      "accept": false
+    },
+    {
+      "id": "poster-other-source",
+      "question": "poster-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "notice.txt",
+        "quote": "There are 24 booths. The booth fee is 45,000 won per booth."
+      },
+      "accept": false
+    },
+    {
+      "id": "poster-wrong-quote",
+      "question": "poster-booth-fee",
+      "candidate": {
+        "value": 45000,
+        "source": "poster.png",
+        "quote": "There are 24 booths. The booth fee is 45,000 won per booth."
+      },
+      "accept": false
+    }
+  ]
+}

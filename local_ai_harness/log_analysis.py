@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
+from local_ai_harness.providers.observation import ollama_observation, review_observation
 from local_ai_harness.providers.transports import HTTP_LIMIT, MODELS, InputError, adapter_env, run_bounded, strict_json
 from local_ai_harness.results import RunResult
 
@@ -153,6 +154,7 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
     if attempted:
         data = data.split(b"\n", 1)[1]
     metrics = stage(exit_reason, elapsed(start), int(attempted)) | {"model": model}
+    metrics["provider_observation"] = review_observation({"model": model, "model_source": "requested"})
     if exit_reason != "0":
         return metrics, False
 
@@ -160,16 +162,21 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
         message = strict_json(data)
         if not isinstance(message, dict):
             raise ValueError("expected object")
-        if set(message) == {"failure"} and isinstance(message["failure"], str):
+        if (isinstance(message.get("failure"), str)
+                and message.keys() <= {"failure", "provider_observation"}):
             metrics["reason"] = message["failure"]
+            if "provider_observation" in message:
+                metrics["provider_observation"] = review_observation(message)
             return metrics, False
         if not attempted or set(message) != {"generation"}:
             raise ValueError("invalid worker message")
         response = message["generation"]
         if not isinstance(response, dict) or "failure" in response:
             raise ValueError("invalid generation")
-        metrics["input_tokens"] = token(response.get("prompt_eval_count"))
-        metrics["output_tokens"] = token(response.get("eval_count"))
+        observation = ollama_observation(response)
+        metrics["provider_observation"] = observation
+        metrics["input_tokens"] = observation["input_tokens"]
+        metrics["output_tokens"] = observation["output_tokens"]
         if response.get("model") != model or response.get("remote_model") or response.get("remote_host"):
             metrics["reason"] = "model_mismatch"
         elif (response.get("done") is not True or response.get("done_reason") != "stop"
@@ -243,12 +250,15 @@ def ask_free(config, packet, decision, lines):
     try:
         response = strict_json(data)
         if (not isinstance(response, dict) or set(response) - {
-                "outcome", "result", "input_tokens", "output_tokens",
+                "outcome", "result", "input_tokens", "output_tokens", "provider_observation",
+                "reason", "model", "model_source",
         }):
             raise ValueError("invalid adapter reply")
+        observation = review_observation(response)
+        metrics["provider_observation"] = observation
         for key in ("input_tokens", "output_tokens"):
-            metrics[key] = token(response.get(key))
-            if response.get(key) is not None and metrics[key] is None:
+            metrics[key] = observation[key]
+            if response.get(key) is not None and token(response[key]) is None:
                 raise ValueError("invalid token count")
         if ((metrics["input_tokens"] or 0) > MAX_INPUT_TOKENS
                 or (metrics["output_tokens"] or 0) > MAX_OUTPUT_TOKENS):
@@ -308,14 +318,18 @@ def assess(log, request_id, log_format="kv", *, model=MODEL, ollama_port=11434,
 INPUT_BYTES = 256 * 1024
 
 
-def read_local(path, limit):
+def read_local_bytes(path, limit):
     if not path.is_file():
         raise InputError("unreadable_input")
     with path.open("rb") as source:
         data = source.read(limit + 1)
     if len(data) > limit:
         raise InputError("input_limit")
-    return data.decode("utf-8-sig")
+    return data
+
+
+def read_local(path, limit):
+    return read_local_bytes(path, limit).decode("utf-8-sig")
 
 
 def _terminal_gap(row, number, log_format):
@@ -425,8 +439,15 @@ def _save_record(directory, entry):
 
 
 def _evaluate(model, timeout):
+    from local_ai_harness.source_evidence_eval import evaluate_source_evidence
+
     cases = strict_json(read_local(ROOT / "fixtures/cases.json", INPUT_BYTES))["cases"]
     answers = strict_json(read_local(ROOT / "fixtures/answers.json", INPUT_BYTES))["answers"]
+    evidence_fixture = strict_json(read_local(ROOT / "fixtures/source-evidence.json", INPUT_BYTES))
+    sample_dir = ROOT / "examples/sora-art-market"
+    notice = read_local(sample_dir / "notice.txt", INPUT_BYTES)
+    poster = read_local_bytes(sample_dir / "poster.png", INPUT_BYTES)
+    source_evidence = evaluate_source_evidence(notice, poster, evidence_fixture)
     expected = {row["id"]: row["expected"] for row in answers}
     inputs, entries = [], []
     for case in cases:
@@ -449,6 +470,7 @@ def _evaluate(model, timeout):
         })
     return inputs, {
         "passed": sum(entry["passed"] for entry in entries), "total": len(entries), "cases": entries,
+        "source_evidence": source_evidence,
     }
 
 
@@ -496,4 +518,6 @@ def evaluate_logs(model, timeout, records):
         return RunResult(1, {"error": str(error)})
     except (OSError, UnicodeError, ValueError, RecursionError):
         return RunResult(1, {"error": "unreadable_or_invalid_input"})
-    return _record_result(records, raw, report, int(report["passed"] != report["total"]))
+    evidence = report["source_evidence"]
+    failed = report["passed"] != report["total"] or evidence["passed"] != evidence["total"]
+    return _record_result(records, raw, report, int(failed))
