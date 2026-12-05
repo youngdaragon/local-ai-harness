@@ -34,23 +34,36 @@
 
 ### Orca 봇 홈 채팅
 
-로그 분석부터 양식 보고서까지 11종 업무는 [local-workloads 홈 스킬](../skills/local-workloads/SKILL.md)을 아래와 같은 방식으로 본인의 봇 홈 아래 `skills/local-workloads/SKILL.md`에 설치합니다. 새 홈 채팅에 파일이나 폴더를 첨부하고 “이 로그에서 요청 A의 종료 사유와 첨부 코드에서 그 사유가 발생하는 조건을 찾아줘”처럼 요청하세요. 독립 근거를 맡은 Orca 워커들의 답은 출처와 dispatch ID를 포함해 한 답변으로 돌아옵니다.
+로그 분석부터 양식 보고서까지는 [local-workloads 홈 스킬](../skills/local-workloads/SKILL.md)을 아래와 같은 방식으로 본인의 봇 홈 아래 `skills/local-workloads/SKILL.md`에 설치합니다. 새 홈 채팅에 파일이나 폴더를 첨부하고 “이 로그에서 요청 A의 종료 사유와 첨부 코드에서 그 사유가 발생하는 조건을 찾아줘”처럼 요청하세요. 워커가 실행된 경우 출처, 부모 Task ID와 상태, 각 Dispatch ID와 결과를 확인할 수 있습니다. 위임이나 원본 확인이 막히면 확인된 근거와 차단 사유를 보고하도록 스킬에 정의되어 있습니다.
 
 주문·입금 대조에는 기존 [정산 스킬](../skills/order-payment-reconciliation/SKILL.md)을 사용합니다. 로컬 main에서 두 스킬을 설치한 후 본인의 봇에서 새 채팅을 엽니다.
 
-봇의 실제 이름을 입력한 뒤 실행하세요.
+하네스를 실행할 체크아웃의 루트에서 명령을 실행하고 봇의 실제 이름을 입력하세요.
 
 ```powershell
+$repo = (Get-Location).Path.Replace('\', '/')
+if (-not (Test-Path -LiteralPath "$repo/harness.py" -PathType Leaf)) {
+    throw '하네스 체크아웃의 루트에서 실행하세요.'
+}
 $botName = Read-Host 'Orca 봇 이름'
 if (-not $botName -or -not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE ".orca/bots/$botName/bot.json") -PathType Leaf)) {
     throw '해당 이름의 Orca 봇을 찾을 수 없습니다.'
 }
 foreach ($name in 'local-workloads', 'order-payment-reconciliation') {
+    $skill = Get-Content -LiteralPath "$repo/skills/$name/SKILL.md" -Raw -Encoding UTF8 -ErrorAction Stop
     $skillDir = Join-Path $env:USERPROFILE ".orca/bots/$botName/skills/$name"
     New-Item -ItemType Directory -Force $skillDir | Out-Null
-    Copy-Item -LiteralPath "C:/DEV/local-ai-harness/skills/$name/SKILL.md" -Destination $skillDir
+    [IO.File]::WriteAllText((Join-Path $skillDir 'SKILL.md'), $skill.Replace('C:/DEV/local-ai-harness', $repo))
 }
 ```
+
+봇의 실행 에이전트가 OpenCode 2라면 [entrypoint.md](../skills/local-workloads/entrypoint.md)도 봇 홈의 `skills/local-workloads/`에 복사하세요. 봇 홈의 `opencode.json` 또는 기존 `opencode.jsonc`에 [저장소의 예제](../opencode.json)와 같이 `skills`와 `instructions` 경로를 추가합니다. 실행 디렉터리가 봇 홈과 다르면 봇 홈 아래의 절대 경로를 사용하세요. 봇 홈에서 실행한 `opencode api skill.list`의 `data`가 처음에 비어 있으면 같은 서비스가 초기화된 뒤 한 번 더 확인하세요. [OpenCode 스킬 검색 경로](https://opencode.ai/docs/skills)
+
+요청 ID 없이 로그 전체를 점검하려면 하네스 체크아웃 루트에서 `python harness.py inspect-log --log FILE`을 실행하세요. 봇 홈에서 실행할 때는 `harness.py`와 로그 원본의 절대 경로를 사용합니다. 입력이 JSONL이면 `--format jsonl`을 추가합니다. 256 KiB 이하의 UTF-8 원본에서 행 번호, 관측값과 누락을 단일 JSON으로 반환하며 모델 호출과 실행 기록 저장 없이 완료됩니다. 종료 코드 2이면 해석할 수 없는 행이나 누락이 있어도 관측값은 JSON에 남습니다. `PARTIAL`이나 주문 집계만으로 장애나 주문 결과의 원인을 판단할 수 없습니다. 특정 요청 판정은 기존 `run`과 로그 `dispatch`에 요청 ID를 전달합니다.
+
+CLI나 사용자 셸에서 로그와 함께 제공된 소스 경로를 확인하려면 `--source FILE`을 추가하세요. 소스 파일의 메타데이터만 확인해 절대 경로와 상태를 반환합니다. 소스가 `present`가 아니면 읽을 수 있는 로그의 관측값을 보존하며 종료 코드 2와 `status: blocked`를 반환합니다. 로그 읽기에 실패하면 소스 상태를 남기고 종료 코드 1을 반환합니다. 실제 Orca Task 상태는 해당 채팅의 오케스트레이션에서 별도로 관리합니다.
+
+`local-workloads`는 일반 로그 질문에 행 번호와 관측값, 누락, 원인 미확정 여부를 답하도록 지정합니다. 기계용 JSON이 필요하면 CLI의 표준 출력을 사용하거나 OpenCode 터미널의 `!`로 셸 모드에 들어가 같은 명령을 실행하세요. 봇이 명령의 표준 출력을 요청별 로컬 `.runs/` 폴더에 별도 JSON 파일로 저장해 그 경로를 제공했다면 그 파일을 사용하세요. [OpenCode 셸 모드](https://opencode.ai/docs/cli/tui/#shell)
 
 CSV·XLSX를 첨부하고 어떤 파일 또는 시트가 주문과 입금인지 알려 주세요. 예를 들어 “첫 파일 Orders 시트에 청구한 금액과 두 번째 파일에서 받은 금액이 어디서 어긋나는지 알려줘”라고 요청할 수 있습니다. 봇은 `reconcile --details`로 두 입력을 병렬 검증한 후 주문별 차액, 배정 근거, 미배정 금액과 오류를 한 답에 담습니다.
 

@@ -76,11 +76,11 @@ python route_laya.py --preload
 
 이 경로는 저장소의 두 홈 스킬을 사용합니다. [Orca 설치](https://orca.dev/docs/install) 후 봇을 실행할 Windows 호스트에서 지원 에이전트 하나를 설치하고 로그인하세요. 사이드바의 **Bots**에서 본인의 봇을 선택하거나 로컬 봇을 만드세요. Orca 계정 로그인은 Slack·GitHub·Linear 연결을 사용할 때 필요합니다. [Orca 봇 만들기](https://orca.dev/docs/bots)
 
-봇 호스트에서 저장소를 열고 [홈 스킬 설치 예제](usage.md#orca-봇-홈-채팅)로 필요한 `SKILL.md`를 `%USERPROFILE%\.orca\bots\<봇 이름>\skills\<스킬 이름>\SKILL.md`에 복사하세요. 주문·입금 대조는 `order-payment-reconciliation`, 그 외 업무는 `local-workloads`를 사용합니다. 예제와 설치본 스킬에 적힌 `C:/DEV/local-ai-harness`는 실제 체크아웃의 절대 경로에 맞추고, GPU를 쓰는 업무라면 그 체크아웃에 `.runs` 폴더를 만들어 두세요. 설치 후 사이드바에서 본인의 봇 홈을 열고 새 채팅을 시작해 요청에 쓸 파일만 첨부하세요. [소라 샘플 요청문](../examples/sora-art-market/요청문.md)
+봇 호스트에서 저장소를 열고 [홈 스킬 설치 예제](usage.md#orca-봇-홈-채팅)로 필요한 `SKILL.md`를 `%USERPROFILE%\.orca\bots\<봇 이름>\skills\<스킬 이름>\SKILL.md`에 복사하세요. 주문·입금 대조는 `order-payment-reconciliation`, 그 외 업무는 `local-workloads`를 사용합니다. 예제 명령은 루트에서 실행한 체크아웃의 절대 경로를 설치 스킬에 기록합니다. GPU를 쓰는 업무라면 그 체크아웃에 `.runs` 폴더를 만들어 두세요. 설치 후 사이드바에서 본인의 봇 홈을 열고 새 채팅을 시작해 요청에 쓸 파일만 첨부하세요. [소라 샘플 요청문](../examples/sora-art-market/요청문.md)
 
 ## OpenCode 2 채팅
 
-OpenCode는 저장소를 열어 대화하거나 아래 어댑터를 실행하는 별도 도구입니다. [OpenCode 2 공식 설치](https://opencode.ai/docs/)에서 Windows용 독립 CLI 바이너리 또는 사용할 플랫폼의 설치 방법을 고르고 `opencode --version`으로 `2.x`를 확인하세요. 저장소에서 `opencode`를 열어 `/new`로 새 대화를 시작합니다. 실제 경로를 지정해 `python harness.py ...` 실행을 요청하세요. 채팅에 쓸 모델은 `/connect` 또는 `opencode auth login`으로 연결하고 `/models`로 선택합니다. 로컬 Ollama를 연결할 때는 [Ollama 공급자 설정](https://opencode.ai/docs/providers/#ollama)을 사용하세요. [OpenCode 인증](https://opencode.ai/docs/cli/providers/) · [채팅 명령](https://opencode.ai/docs/cli/tui/)
+OpenCode는 저장소를 열어 대화하거나 아래 어댑터를 실행하는 별도 도구입니다. Windows용 독립 CLI 바이너리 또는 사용할 플랫폼의 설치 방법을 고르고 `opencode --version`으로 `2.x`를 확인하세요. 저장소 루트에서 `opencode`를 열면 `opencode.json`의 스킬 경로를 사용합니다. `/new`로 새 대화를 시작하고 대상 파일과 질문을 보내세요. 봇 홈에서 OpenCode 2를 쓸 때는 [홈 스킬 설치 절차](usage.md#orca-봇-홈-채팅)를 따르세요. 채팅에 쓸 모델은 `/connect` 또는 `opencode auth login`으로 연결하고 `/models`로 선택합니다. 로컬 Ollama 연결도 공급자 설정에서 추가합니다. [OpenCode 설치](https://opencode.ai/docs/) · [공급자 설정](https://opencode.ai/docs/providers/#ollama) · [인증](https://opencode.ai/docs/cli/providers/) · [채팅 명령](https://opencode.ai/docs/cli/tui/)
 
 ## 로그 검수 어댑터
 

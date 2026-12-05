@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from time import monotonic
 
@@ -315,6 +316,94 @@ def read_local(path, limit):
     if len(data) > limit:
         raise InputError("input_limit")
     return data.decode("utf-8-sig")
+
+
+def _terminal_gap(row, number, log_format):
+    if row.get("event") != "request_end":
+        return None
+
+    gap = {}
+    missing = ["req"] if row.get("req") in (None, "") else []
+    outcome_fields = row
+    prefix = ""
+    if log_format == "jsonl" and "result" in row:
+        outcome_fields = row["result"]
+        if not isinstance(outcome_fields, dict) or "outcome" in row or "error" in row:
+            gap["reason"] = "invalid_result"
+            outcome_fields = {}
+        prefix = "result."
+
+    if "reason" not in gap:
+        outcome = outcome_fields.get("outcome")
+        if outcome in (None, ""):
+            missing.append(prefix + "outcome")
+        if outcome == "failed":
+            error = outcome_fields.get("error")
+            if error in (None, ""):
+                missing.append(prefix + "error")
+            elif error == "REDACTED":
+                gap["unavailable_fields"] = [prefix + "error"]
+    if missing:
+        gap["missing_fields"] = missing
+    return {"line": number, **gap} if gap else None
+
+
+def _source_status(path):
+    try:
+        mode = path.stat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return "missing"
+    except (OSError, ValueError):
+        return "stat_failed"
+    return "present" if S_ISREG(mode) else "not_file"
+
+
+def inspect_log(*, log: Path, log_format: str = "kv", source: Path | None = None) -> RunResult:
+    """Return line-local observations from a bounded file without inference or side effects."""
+    if log_format not in ("kv", "jsonl"):
+        return RunResult(1, {"error": "invalid_format"})
+    source_details = {}
+    if source is not None:
+        path = source.absolute()
+        status = _source_status(path)
+        source_details["source"] = {"path": str(path), "status": status}
+        if status != "present":
+            source_details["status"] = "blocked"
+
+    try:
+        text = read_local(log, INPUT_BYTES)
+    except InputError as error:
+        return RunResult(1, {"error": str(error), **source_details})
+    except (OSError, UnicodeError):
+        return RunResult(1, {"error": "unreadable_or_invalid_input", **source_details})
+
+    lines = text.removesuffix("\n").split("\n") if text else []
+    observations, gaps = [], []
+    for number, line in enumerate(lines, 1):
+        line = line.removesuffix("\r")
+        if not line.strip():
+            continue
+        try:
+            row = fields(line, log_format)
+            if log_format == "jsonl":
+                json.dumps(row, allow_nan=False)
+        except (ValueError, RecursionError):
+            observations.append({"line": number, "text": line})
+            gaps.append({"line": number, "reason": "unparsed_line"})
+            continue
+        observations.append({"line": number, "fields": row})
+        if gap := _terminal_gap(row, number, log_format):
+            gaps.append(gap)
+
+    if not observations:
+        gaps.append({"reason": "no_observations"})
+    payload = {
+        "result": {"format": log_format, "line_count": len(lines), "gaps": gaps,
+                   "uncertainty": ["causality_not_assessed"], "observations": observations},
+        "model_calls": 0,
+        **source_details,
+    }
+    return RunResult(2 if gaps or "status" in source_details else 0, payload)
 
 
 def _save_record(directory, entry):
