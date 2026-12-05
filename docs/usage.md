@@ -10,6 +10,48 @@
 - 게이트웨이는 `.runs/gateway/`에 호출별 JSONL을 남깁니다. `adapter_start`는 외부 어댑터 프로세스 시작 시도를, `backend_start`는 Ollama 전송 또는 내장 OpenCode 추론 명령 시작 시도를 기록합니다. 외부 어댑터의 실제 추론 수는 어댑터 자체 기록으로 확인합니다. 검증된 로컬 경로는 `policy: fixed_local`, 명시적인 OpenCode Console 경로는 `policy: free_console`으로 기록합니다. `HARNESS_GATEWAY_TRACES`로 경로를 바꿀 수 있습니다.
 - Jev 라우팅은 기본으로 꺼져 있습니다. `dispatch --use-jev`를 지정하면 Laya의 저신뢰 작업에 대해 외부 OpenCode 모델에 완료 기준과 근거 요약을 보내 경로 선택을 요청합니다.
 
+## 파일 실행과 검증
+
+### 지정 파일을 사용하는 셸
+
+`sandbox-shell`은 입력 파일만 읽을 수 있는 POSIX 셸을 시작합니다. `--input`을 순서대로 반복하면 스크립트에 `$1`, `$2` 등으로 전달됩니다. 셸의 하위 프로세스도 같은 정책을 상속합니다. 별도 출력 파일을 쓰는 대신 종료 상태와 표준 출력을 JSON 응답에서 확인할 수 있습니다.
+
+```sh
+python3 harness.py sandbox-shell --input ./allowed.txt --script 'cat "$1"'
+```
+
+지원 조건은 일반 사용자로 실행하는 Linux x86-64, Landlock ABI 3 이상, 사용자·PID·마운트·네트워크·IPC 네임스페이스, `libseccomp.so.2` 및 Debian 계열의 `dash`·`cat` 런타임입니다. 입력은 Linux ext 계열 또는 tmpfs의 일반 파일이어야 합니다. Ubuntu WSL2의 Linux 파일시스템에서 지정 파일 읽기와 같은 폴더의 미지정 파일에 대한 `Permission denied`를 셸과 하위 프로세스에서 각각 확인했습니다. WSL의 Windows 공유 드라이브, Windows 네이티브, 다른 OS·아키텍처, 정책을 설정할 수 없는 Linux 런타임은 셸 실행 전에 `blocked`를 반환합니다. 검증한 WSL2 외의 Linux 환경은 미실측입니다.
+
+```sh
+HARNESS_REQUIRE_FILE_SANDBOX=1 python3 -B -m unittest tests.integration.test_sandbox_shell -v
+```
+
+AI 하위 워커가 지정 파일을 처리해야 하는 경우 공식 업무 스킬은 다음 진입점을 사용합니다.
+
+```sh
+python harness.py sandbox-worker --runtime orca --input ./allowed.txt
+python harness.py sandbox-worker --runtime opencode --input ./allowed.txt
+```
+
+현재 Orca와 OpenCode에는 하네스의 파일 정책을 상속하는 AI 워커 실행 경로가 없습니다. 두 요청 모두 입력을 열거나 워커를 실행하기 전에 종료 코드 1과 `status: blocked`, `reason: ai_worker_sandbox_unsupported`, `worker_started: false`를 반환합니다. `sandbox-shell`의 검증 범위는 셸과 일반 자식 프로세스입니다. 별도로 시작한 Orca·OpenCode 세션의 파일 권한은 해당 런타임이 관리합니다.
+
+### UI 디자인 지침 선택
+
+`design-guidance`는 명시적으로 요청된 디자인 지침의 경로와 본문을 반환합니다. `--dry-run`은 같은 선택 로직으로 경로만 확인합니다. 두 모드 모두 모델을 호출하지 않습니다. OpenCode의 업무 진입 지침에서도 이 명령을 사용합니다.
+
+```sh
+python harness.py design-guidance --dry-run --prompt 'DESIGN.md를 적용해 검수 화면을 다듬어 줘.'
+python harness.py design-guidance --dry-run --prompt '재시도 버튼이 두 번 호출되는 버그를 고쳐 줘.'
+```
+
+### 출처 검증 실행
+
+`python harness.py eval`의 `source_evidence`는 공지 원문 및 포스터 전사에 대한 값·출처·인용을 함께 검증합니다. Sora Art Market 포스터 전사는 체크인된 이미지의 SHA-256과 대조합니다. 올바른 값에 공지와 포스터의 출처를 바꿔 붙이면 해당 응답이 거절되어야 평가가 통과합니다.
+
+### 제공자 관측값
+
+`run` 단계와 `dispatch` 작업의 `provider_observation`에는 모델, 오류 분류, 관측한 HTTP 상태와 재시도 시간, 입출력 토큰이 들어갑니다. `model_source`는 실행 요청에 지정한 모델을 `requested`, 제공자 응답에서 받은 모델을 `reported`로 표시합니다. 토큰 수를 받지 못하면 `null`로 기록하며 실제로 받은 0은 유지합니다. `retry_after_ms`는 지연 시간, `retry_at_ms`는 UTC Unix 밀리초, `retry_started_at`은 `dispatch` 재시도 시작 시각입니다. 작업의 승인·실패·보류 상태는 기존 결과 필드에서 확인합니다. 관측값에 제공자 응답 본문이나 인증 헤더를 저장하지 않습니다.
+
 ## 일상 업무 CLI
 
 파일을 받아 JSON을 표준 출력으로 반환합니다. 텍스트 입력은 UTF-8입니다. 종료 코드 0은 결과, 2는 근거 부족·판단 보류, 1은 입력·도구 오류입니다. 각 결과의 `model_calls`는 Ollama 생성 시도 횟수입니다.
@@ -63,7 +105,7 @@ foreach ($name in 'local-workloads', 'order-payment-reconciliation') {
 
 CLI나 사용자 셸에서 로그와 함께 제공된 소스 경로를 확인하려면 `--source FILE`을 추가하세요. 소스 파일의 메타데이터만 확인해 절대 경로와 상태를 반환합니다. 소스가 `present`가 아니면 읽을 수 있는 로그의 관측값을 보존하며 종료 코드 2와 `status: blocked`를 반환합니다. 로그 읽기에 실패하면 소스 상태를 남기고 종료 코드 1을 반환합니다. 실제 Orca Task 상태는 해당 채팅의 오케스트레이션에서 별도로 관리합니다.
 
-`local-workloads`는 일반 로그 질문에 행 번호와 관측값, 누락, 원인 미확정 여부를 답하도록 지정합니다. 기계용 JSON이 필요하면 CLI의 표준 출력을 사용하거나 OpenCode 터미널의 `!`로 셸 모드에 들어가 같은 명령을 실행하세요. 봇이 명령의 표준 출력을 요청별 로컬 `.runs/` 폴더에 별도 JSON 파일로 저장해 그 경로를 제공했다면 그 파일을 사용하세요. [OpenCode 셸 모드](https://opencode.ai/docs/cli/tui/#shell)
+`local-workloads`는 일반 로그 질문에 행 번호와 관측값, 누락, 원인 미확정 여부를 답하도록 지정합니다. 기계용 JSON이 필요하면 하네스 CLI의 표준 출력을 사용하세요. 봇이 명령의 표준 출력을 요청별 로컬 `.runs/` 폴더에 별도 JSON 파일로 저장해 그 경로를 제공했다면 그 파일을 사용하세요. 파일 접근 제한이 필요한 셸 작업은 `sandbox-shell`로 실행합니다. OpenCode의 일반 셸은 자체 런타임의 권한을 사용합니다.
 
 CSV·XLSX를 첨부하고 어떤 파일 또는 시트가 주문과 입금인지 알려 주세요. 예를 들어 “첫 파일 Orders 시트에 청구한 금액과 두 번째 파일에서 받은 금액이 어디서 어긋나는지 알려줘”라고 요청할 수 있습니다. 봇은 `reconcile --details`로 두 입력을 병렬 검증한 후 주문별 차액, 배정 근거, 미배정 금액과 오류를 한 답에 담습니다.
 

@@ -6,10 +6,13 @@ from local_ai_harness.api import (
     AssignRequest, DedupRequest, ImpactRequest, MinutesRequest, ReconcileRequest,
     ReportRequest, SearchRequest, analyze_log, dispatch, inspect_log, run_workload,
 )
+from local_ai_harness.design_guidance import design_guidance
 from local_ai_harness.dispatch.task_runner import WORKERS
 from local_ai_harness.log_analysis import MODEL, evaluate_logs
 from local_ai_harness.paths import ROOT
 from local_ai_harness.providers.transports import MODELS
+from local_ai_harness.results import RunResult
+from local_ai_harness.sandbox_shell import run_sandbox_shell
 
 
 def add_workload_commands(commands):
@@ -89,12 +92,21 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description="Local AI task and log outcome harness")
     commands = parser.add_subparsers(dest="command", required=True)
+    sandbox = commands.add_parser("sandbox-shell", help="run a local shell with designated read-only inputs")
+    sandbox.add_argument("--input", action="append", type=Path, default=[])
+    sandbox.add_argument("--script", required=True, help="POSIX shell script; input paths are positional arguments")
+    worker = commands.add_parser("sandbox-worker", help="request an AI worker restricted to designated inputs")
+    worker.add_argument("--runtime", choices=("orca", "opencode"), required=True)
+    worker.add_argument("--input", action="append", type=Path, required=True)
     add_workload_commands(commands)
     add_dispatch_command(commands)
     inspect = commands.add_parser("inspect-log", help="read the whole log without a request ID or a model")
     inspect.add_argument("--log", type=Path, required=True)
     inspect.add_argument("--format", choices=("kv", "jsonl"), default="kv")
     inspect.add_argument("--source", type=Path, help="check the availability of one named source file")
+    guidance = commands.add_parser("design-guidance", help="select design guidance for a request without a model")
+    guidance.add_argument("--prompt", required=True)
+    guidance.add_argument("--dry-run", action="store_true", help="report the selected path without opening it")
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -113,6 +125,12 @@ def main(argv=None):
         request_type = options.pop("workload")
         options.pop("command")
         result = run_workload(request=request_type(**options))
+    elif args.command == "sandbox-shell":
+        result = run_sandbox_shell(args.script, args.input)
+    elif args.command == "sandbox-worker":
+        # Neither runtime has a worker launcher that inherits this harness's file policy.
+        result = RunResult(1, {"status": "blocked", "reason": "ai_worker_sandbox_unsupported",
+                               "runtime": args.runtime, "worker_started": False})
     elif args.command == "dispatch":
         options = vars(args).copy()
         options.pop("command")
@@ -121,6 +139,8 @@ def main(argv=None):
         result = evaluate_logs(args.ollama, args.ollama_timeout, args.records)
     elif args.command == "inspect-log":
         result = inspect_log(log=args.log, log_format=args.format, source=args.source)
+    elif args.command == "design-guidance":
+        result = design_guidance(args.prompt, dry_run=args.dry_run)
     else:
         result = analyze_log(log=args.log, request_id=args.request_id, log_format=args.format,
                              model=args.model, free_config=args.free_config, records=args.records,

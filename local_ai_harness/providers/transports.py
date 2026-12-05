@@ -12,6 +12,8 @@ from tempfile import TemporaryFile
 from threading import Thread
 from time import monotonic, sleep
 
+from local_ai_harness.providers.observation import http_provider_error, review_observation
+
 if os.name == "nt":
     import _winapi
 
@@ -240,7 +242,9 @@ def run_bounded(command, payload, timeout, limit, *, cwd=None, env=None, include
 
 
 class UpstreamFailure(Exception):
-    pass
+    def __init__(self, reason, *, provider_error=None):
+        super().__init__(reason)
+        self.provider_error = provider_error
 
 
 def local_json(method, port, path, payload=None, *, timeout=60):
@@ -249,7 +253,8 @@ def local_json(method, port, path, payload=None, *, timeout=60):
         connection.request(method, path, payload, {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status != 200:
-            raise UpstreamFailure(f"http_{response.status}")
+            raise UpstreamFailure(f"http_{response.status}", provider_error=http_provider_error(
+                response.status, dict(response.getheaders())))
         data = response.read(HTTP_LIMIT + 1)
         if len(data) > HTTP_LIMIT:
             raise UpstreamFailure("output_limit")
@@ -289,7 +294,12 @@ def ollama_worker():
             generation = local_json("POST", port, endpoint, payload)
         print(json.dumps({"generation": generation}))
     except UpstreamFailure as error:
-        print(json.dumps({"failure": str(error)}))
+        reply = {"failure": str(error)}
+        if error.provider_error:
+            observation = review_observation({"model": model, "model_source": "requested"})
+            observation["errors"].append(error.provider_error)
+            reply["provider_observation"] = observation
+        print(json.dumps(reply))
     except TimeoutError:
         print('{"failure":"timeout"}')
     except (OSError, HTTPException):

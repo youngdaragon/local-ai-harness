@@ -6,6 +6,7 @@ from time import monotonic
 
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
+from local_ai_harness.providers.observation import ollama_observation, review_observation
 from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
 
@@ -105,17 +106,22 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
     attempted = data.startswith((b"generate\n", b"generate\r\n"))
     if metrics is not None:
         metrics.update(calls=int(attempted), payload_sha256=sha256(payload).hexdigest(),
-                       options=options, think=False, wall_ms=elapsed_ms, transport_exit=exit_reason)
+                       options=options, think=False, wall_ms=elapsed_ms, transport_exit=exit_reason,
+                       provider_observation=review_observation({"model": model, "model_source": "requested"}))
     if exit_reason != "0":
         return None, exit_reason, elapsed_ms
     try:
+        reply = strict_json(data.split(b"\n", 1)[1] if attempted else data)
+        if (isinstance(reply.get("failure"), str)
+                and reply.keys() <= {"failure", "provider_observation"}):
+            if metrics is not None and "provider_observation" in reply:
+                metrics["provider_observation"] = review_observation(reply)
+            return None, reply["failure"], elapsed_ms
         if not attempted:
-            failure = strict_json(data)["failure"]
-            if not isinstance(failure, str):
-                raise ValueError("invalid failure")
-            return None, failure, elapsed_ms
-        response = strict_json(data.split(b"\n", 1)[1])["generation"]
+            raise ValueError("invalid reply")
+        response = reply["generation"]
         if metrics is not None:
+            metrics["provider_observation"] = ollama_observation(response)
             for key in ("prompt_eval_count", "eval_count", "done_reason", "total_duration", "load_duration",
                         "prompt_eval_duration", "eval_duration"):
                 metrics[key] = response.get(key)
@@ -156,22 +162,23 @@ def chat_body(request, prompt):
 
 def work(request, criteria, revision, model, port, *, codegen_metrics=None):
     task = request["task"]
+    metrics = codegen_metrics if codegen_metrics is not None and task == "codegen" else {}
     prompt = f"{criteria}\n\n{instructions(request)}"
     if revision:
         prompt += "\n\nReview feedback to address:\n" + revision
     if task == "codegen":
         content, failure, elapsed_ms = generate(port, model, "chat", chat_body(request, prompt), 1536, 4096,
-                                                metrics=codegen_metrics, role="generate Python source")
+                                                metrics=metrics, role="generate Python source")
         if content:
             content = codegen.normalize_source(content)
             if content is None:
                 failure = "invalid_python"
     elif task in ("vision", "document"):
         content, failure, elapsed_ms = generate(port, model, "chat", chat_body(request, prompt), 512, 8192,
-                                                role=f"generate {task} response")
+                                                metrics=metrics, role=f"generate {task} response")
     else:
         content, failure, elapsed_ms = generate(port, model, "generate", {"prompt": prompt}, 512, 4096,
-                                                role="translate text")
+                                                metrics=metrics, role="translate text")
     if content is not None and task != "codegen":
         content = content.strip()
         if task == "document" and not document_task.numbers_preserved(request, content):
@@ -181,7 +188,7 @@ def work(request, criteria, revision, model, port, *, codegen_metrics=None):
         artifact["validation"] = {"syntax": "passed" if content else "failed" if failure == "invalid_python"
                                  else "not_checked", "functional_tests": "not_run"}
     return {"model": model, "exit": "1" if failure else "0", "elapsed_ms": elapsed_ms, "artifact": artifact,
-            "failure": failure, "question": None}
+            "failure": failure, "question": None, "provider_observation": metrics["provider_observation"]}
 
 
 def review(request, criteria, worker, model, port):
@@ -198,8 +205,11 @@ def review(request, criteria, worker, model, port):
     body = {**chat_body(request, prompt), "format": REVIEW_FORMAT}
     # Reconciliation review has reached the shorter generation limit on local Ollama.
     predict = 512 if task == "codegen" else 256
-    content, failure, elapsed_ms = generate(port, model, "chat", body, predict, 8192, role=f"review {task}")
-    entry = {"model": model, "outcome": "failed", "reason": failure, "elapsed_ms": elapsed_ms}
+    metrics = {}
+    content, failure, elapsed_ms = generate(port, model, "chat", body, predict, 8192,
+                                            metrics=metrics, role=f"review {task}")
+    entry = {"model": model, "outcome": "failed", "reason": failure, "elapsed_ms": elapsed_ms,
+             "provider_observation": metrics["provider_observation"]}
     if failure:
         return entry
     try:

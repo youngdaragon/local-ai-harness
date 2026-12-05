@@ -116,6 +116,7 @@ class Ollama(unittest.TestCase):
         from threading import Thread
 
         self.requests = []
+        self.provider_status = None
         self.generation = {
             "model": "gemma3:1b", "done": True, "done_reason": "stop",
             "response": '{"decision":"FAILED","evidence_lines":[2]}',
@@ -136,6 +137,13 @@ class Ollama(unittest.TestCase):
             def do_POST(self):
                 from time import sleep
                 case.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                if case.provider_status:
+                    self.send_response(case.provider_status)
+                    self.send_header("Retry-After", "Thu, 09 Oct 2025 08:53:20 GMT")
+                    self.send_header("Authorization", "PRIVATE_HEADER")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"PRIVATE_BODY"}')
+                    return
                 if case.generation is None:
                     sleep(2)
                     return
@@ -168,6 +176,20 @@ class Ollama(unittest.TestCase):
         self.assertEqual(report["stages"]["ollama"]["output_tokens"], 12)
         self.assertFalse(report["needs_review"])
         self.assertEqual(self.requests[0]["options"]["num_predict"], 128)
+
+    def test_provider_http_error_and_retry_date_are_observable_on_hold(self):
+        self.provider_status = 503
+        report = self.run_case()
+        ollama = report["stages"]["ollama"]
+        self.assertTrue(report["needs_review"])
+        self.assertEqual(ollama["reason"], "http_503")
+        self.assertEqual(ollama.get("provider_observation"), {
+            "model": "gemma3:1b", "model_source": "requested",
+            "errors": [{"kind": "provider_error", "http_status": 503,
+                                            "retry_after_ms": None, "retry_at_ms": 1760000000000}],
+            "input_tokens": None, "output_tokens": None,
+        })
+        self.assertNotIn("PRIVATE_", json.dumps(report))
 
     def test_approved_local_model_runs_without_laya_and_records_direct_delivery(self):
         with TemporaryDirectory() as directory:
