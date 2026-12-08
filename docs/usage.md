@@ -23,7 +23,7 @@ python3 harness.py sandbox-shell --input ./allowed.txt --script 'cat "$1"'
 지원 조건은 일반 사용자로 실행하는 Linux x86-64, Landlock ABI 3 이상, 사용자·PID·마운트·네트워크·IPC 네임스페이스, `libseccomp.so.2` 및 Debian 계열의 `dash`·`cat` 런타임입니다. 입력은 Linux ext 계열 또는 tmpfs의 일반 파일이어야 합니다. Ubuntu WSL2의 Linux 파일시스템에서 지정 파일 읽기와 같은 폴더의 미지정 파일에 대한 `Permission denied`를 셸과 하위 프로세스에서 각각 확인했습니다. WSL의 Windows 공유 드라이브, Windows 네이티브, 다른 OS·아키텍처, 정책을 설정할 수 없는 Linux 런타임은 셸 실행 전에 `blocked`를 반환합니다. 검증한 WSL2 외의 Linux 환경은 미실측입니다.
 
 ```sh
-HARNESS_REQUIRE_FILE_SANDBOX=1 python3 -B -m unittest tests.integration.test_sandbox_shell -v
+HARNESS_REQUIRE_FILE_SANDBOX=1 python3 -B -m unittest tests.integration.test_sandbox_shell tests.integration.test_sandbox_boundary_attacks -v
 ```
 
 AI 하위 워커가 지정 파일을 처리해야 하는 경우 공식 업무 스킬은 다음 진입점을 사용합니다.
