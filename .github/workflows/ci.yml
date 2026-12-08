@@ -38,7 +38,19 @@ jobs:
           }
           Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP $release >> $env:GITHUB_PATH
+      - name: Install OpenCode
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "opencode-windows-x64.zip"
+          Invoke-WebRequest "https://github.com/anomalyco/opencode/releases/download/v2.4.5/opencode-windows-x64.zip" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne "81c16317fe4edc8cdc550219b059cf57baa585bbf63c0233700add9eefe04c20") {
+            throw "Unexpected OpenCode archive hash"
+          }
+          $target = Join-Path $env:RUNNER_TEMP "opencode"
+          Expand-Archive $archive -DestinationPath $target
+          $target >> $env:GITHUB_PATH
       - name: Run unittest suite
+        env:
+          HARNESS_OPENCODE_PERMISSIONS: "1"
         run: |
           rg --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
