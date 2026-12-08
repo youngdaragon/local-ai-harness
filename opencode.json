@@ -1,4 +1,18 @@
 {
   "skills": ["./skills"],
-  "instructions": ["./skills/local-workloads/entrypoint.md"]
+  "instructions": ["./skills/local-workloads/entrypoint.md"],
+  "permissions": [
+    {"action": "external_directory", "resource": "*", "effect": "deny"},
+    {"action": "read", "resource": "?:/*", "effect": "deny"},
+    {"action": "read", "resource": "/*", "effect": "deny"},
+    {"action": "read", "resource": "*.env", "effect": "deny"},
+    {"action": "read", "resource": "*.env.*", "effect": "deny"},
+    {"action": "read", "resource": "*.env.example", "effect": "allow"},
+    {"action": "read", "resource": ".runs/*", "effect": "deny"},
+    {"action": "edit", "resource": "*", "effect": "deny"},
+    {"action": "grep", "resource": "*", "effect": "deny"},
+    {"action": "execute", "resource": "*", "effect": "deny"},
+    {"action": "shell", "resource": "*", "effect": "deny"},
+    {"action": "shell", "resource": "python harness.py *", "effect": "allow"}
+  ]
 }

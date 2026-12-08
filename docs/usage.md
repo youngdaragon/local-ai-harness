@@ -35,6 +35,22 @@ python harness.py sandbox-worker --runtime opencode --input ./allowed.txt
 
 현재 Orca와 OpenCode에는 하네스의 파일 정책을 상속하는 AI 워커 실행 경로가 없습니다. 두 요청 모두 입력을 열거나 워커를 실행하기 전에 종료 코드 1과 `status: blocked`, `reason: ai_worker_sandbox_unsupported`, `worker_started: false`를 반환합니다. `sandbox-shell`의 검증 범위는 셸과 일반 자식 프로세스입니다. 별도로 시작한 Orca·OpenCode 세션의 파일 권한은 해당 런타임이 관리합니다.
 
+### OpenCode 권한 기본값
+
+저장소의 `opencode.json`은 OpenCode 2 권한 규칙으로 저장소 밖 경로 접근, 파일 편집·작성, `execute`, `python harness.py …` 외의 셸 명령, `grep`, `.env`·`.env.*`(`.env.example` 제외)와 `.runs/` 읽기를 거부합니다. `grep`은 검색 경로를 권한으로 제한할 수 없어 함께 막았습니다. 저장소 안의 다른 파일 읽기와 `glob`은 허용합니다. **이 규칙은 OpenCode 앱 수준 경계이며 OS 경계가 아닙니다.** 하네스 명령은 인자로 받은 경로를 직접 열기 때문에 이 규칙이 그 경로를 제한하지 않습니다. 편집이 막혀 있으므로 입력 원문 저장처럼 파일 작성이 필요한 단계는 OpenCode 밖에서 수행하세요.
+
+저장소 밖 입력 폴더를 허용하려면 저장소 설정보다 나중에 적용되는 `OPENCODE_CONFIG_CONTENT`에 그 폴더만 추가합니다. 마지막으로 일치한 규칙이 적용되고, 패턴의 `*`는 `/`를 포함한 모든 문자와 일치합니다.
+
+```sh
+OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"external_directory","resource":"C:/data/inbox/*","effect":"allow"},{"action":"read","resource":"C:/data/inbox/*","effect":"allow"}]}' opencode
+```
+
+설치된 OpenCode 2로 규칙을 확인하려면 아래 시험을 실행하세요. 고정된 도구 호출을 돌려주는 루프백 공급자를 사용하므로 모델을 호출하지 않습니다.
+
+```sh
+HARNESS_OPENCODE_PERMISSIONS=1 python -m unittest tests.integration.test_opencode_permissions -v
+```
+
 ### UI 디자인 지침 선택
 
 `design-guidance`는 명시적으로 요청된 디자인 지침의 경로와 본문을 반환합니다. `--dry-run`은 같은 선택 로직으로 경로만 확인합니다. 두 모드 모두 모델을 호출하지 않습니다. OpenCode의 업무 진입 지침에서도 이 명령을 사용합니다.
