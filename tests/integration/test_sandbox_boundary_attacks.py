@@ -44,7 +44,8 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
         self.assertNotIn("output", report)
         if sys.platform != "linux":
             self.assertEqual(report["reason"], "sandbox_unsupported")
-        return None
+            return None
+        self.skipTest(f"documented pre-launch block: {report['reason']}")
 
     def assert_blocked_off_linux(self):
         if sys.platform == "linux":
@@ -123,11 +124,13 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
             return
         with TemporaryDirectory() as directory:
             allowed, adjacent = self.fixture(directory)
+            # Both paths are readable to the same user outside the sandbox.
+            self.assertIn(SECRET, Path(f"/proc/self/root{adjacent}").read_text(encoding="ascii"))
+            self.assertTrue(Path("/proc/self/environ").read_bytes())
             script = (f"if cat /proc/self/root{_q(adjacent)}; then echo LEAK-root; fi; "
-                      "if cat /proc/self/environ; then echo LEAK-environ; fi; "
-                      "if cat /proc/1/environ; then echo LEAK-init; fi")
+                      "if cat /proc/self/environ; then echo LEAK-environ; fi")
             output = self.assert_denied(self.sandboxed(script, allowed), "LEAK")
-            self.assertEqual(output.count("Permission denied"), 3)
+            self.assertEqual(output.count("Permission denied"), 2, output)
 
     def test_dot_dot_paths_do_not_leave_the_allowlist(self):
         if self.assert_blocked_off_linux():
@@ -135,12 +138,15 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             allowed, _ = self.fixture(directory)
             (Path(directory) / "sub").mkdir()
-            script = ('if cat "${1%/*}/sub/../adjacent.txt"; then echo LEAK-dir; fi; '
+            self.assertIn(SECRET, (Path(directory) / "sub" / ".." / "adjacent.txt").read_text(encoding="ascii"))
+            # The first path is reachable outside the sandbox; the second is invalid for any process.
+            script =('if cat "${1%/*}/sub/../adjacent.txt"; then echo LEAK-dir; fi; '
                       'if cat "$1/../adjacent.txt"; then echo LEAK-file; fi; '
                       'printf "%s\\n" "$1"; cat "$1"')
             output = self.assert_denied(self.sandboxed(script, Path(directory) / "sub" / ".." / "allowed.txt"),
                                         "LEAK")
-            self.assertIn("Permission denied", output)
+            self.assertEqual(output.count("Permission denied"), 1, output)
+            self.assertEqual(output.count("Not a directory"), 1, output)
             self.assertTrue(output.endswith(f"{allowed.resolve()}\npermitted fixture\n"), output)
 
     def test_socket_and_io_uring_are_refused(self):
@@ -154,7 +160,8 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
         probe = (
             "import ctypes, errno, json, socket, sys\n"
             "sys.path.insert(0, sys.argv[1])\n"
-            "from local_ai_harness.sandbox_shell import _apply_seccomp\n"
+            "from pathlib import Path\n"
+            "from local_ai_harness import sandbox_shell\n"
             "def attempt():\n"
             "    found = {}\n"
             "    try:\n"
@@ -165,18 +172,22 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
             "    params = (ctypes.c_char * 120)()\n"
             "    fd = libc.syscall(425, 1, ctypes.byref(params))  # io_uring_setup on x86_64\n"
             "    found['io_uring_setup'] = 'allowed' if fd >= 0 else errno.errorcode[ctypes.get_errno()]\n"
+            "    if fd >= 0:\n"
+            "        libc.close(fd)\n"
             "    return found\n"
             "before = attempt()\n"
-            "_apply_seccomp(ctypes.CDLL('libseccomp.so.2'))\n"
+            "runtime = {Path(path).resolve(strict=True): rights\n"
+            "           for path, rights in sandbox_shell._RUNTIME.items()}\n"
+            "sandbox_shell._enforce(runtime, [])  # the launcher's Landlock and seccomp setup\n"
             "print(json.dumps({'before': before, 'after': attempt()}))\n"
         )
         process = subprocess.run([sys.executable, "-c", probe, str(ROOT)],
                                  capture_output=True, text=True, timeout=20)
-        if process.returncode and not os.environ.get("HARNESS_REQUIRE_FILE_SANDBOX"):
-            return  # libseccomp is absent; the full sandbox above reports sandbox_unavailable.
         self.assertEqual(process.returncode, 0, process.stderr)
         result = json.loads(process.stdout)
         self.assertEqual(result["before"]["socket"], "allowed")
+        if os.environ.get("HARNESS_REQUIRE_FILE_SANDBOX"):
+            self.assertNotEqual(result["before"]["io_uring_setup"], "EPERM", "host already refuses io_uring")
         self.assertEqual(result["after"], {"socket": "EPERM", "io_uring_setup": "EPERM"})
 
     def test_writes_to_temp_input_and_its_folder_are_denied(self):
@@ -185,14 +196,16 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             allowed, _ = self.fixture(directory)
             targets = [Path("/tmp") / f"sandbox-escape-{uuid.uuid4().hex}",
+                       Path("/tmp") / f"sandbox-escape-{uuid.uuid4().hex}",
                        Path("/dev/shm") / f"sandbox-escape-{uuid.uuid4().hex}",
                        Path(directory) / "written.txt"]
             try:
-                attempts = [f"if printf x > {_q(path)}; then echo WROTE-{index}; fi"
-                            for index, path in enumerate(targets)]
+                # The shell receives no TMPDIR, so the fallback names the first /tmp target.
+                attempts = [f'if printf x > "${{TMPDIR:-/tmp}}/{targets[0].name}"; then echo WROTE-tmpdir; fi']
+                attempts += [f"if printf x > {_q(path)}; then echo WROTE-{index}; fi"
+                             for index, path in enumerate(targets[1:])]
                 attempts += ['if printf x >> "$1"; then echo WROTE-append; fi',
-                             'if true > "$1"; then echo WROTE-truncate; fi',
-                             'if printf x > "${TMPDIR:-/tmp}/sandbox-escape"; then echo WROTE-tmpdir; fi']
+                             'if true > "$1"; then echo WROTE-truncate; fi']
                 output = self.assert_denied(self.sandboxed("; ".join(attempts), allowed), "WROTE")
                 self.assertEqual(output.count("Permission denied"), len(attempts), output)
                 for path in targets:
@@ -280,6 +293,20 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
             "    if event in LAUNCH or (event == 'open' and needle in str(args[0]).lower()):\n"
             "        events.append(event)\n"
             "sys.addaudithook(hook)\n"
+            "import os, ntpath\n"
+            "def watch(module, name):\n"
+            "    original = getattr(module, name, None)\n"
+            "    def wrapper(path, *args, **kwargs):\n"
+            "        if needle in str(path).lower():\n"
+            "            events.append(name)\n"
+            "        return original(path, *args, **kwargs)\n"
+            "    if original is not None:\n"
+            "        setattr(module, name, wrapper)\n"
+            "# Path queries such as stat and final-path resolution open a handle without an open event.\n"
+            "for name in ('stat', 'lstat', 'scandir'):\n"
+            "    watch(os, name)\n"
+            "for name in ('exists', 'lexists', 'isfile', 'isdir', 'islink', 'realpath', '_getfinalpathname'):\n"
+            "    watch(ntpath, name)\n"
             "output = StringIO()\n"
             "with redirect_stdout(output):\n"
             "    code = cli.main(['sandbox-shell', '--script', 'printf unexpected', '--input', sys.argv[2]])\n"
