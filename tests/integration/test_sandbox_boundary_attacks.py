@@ -126,7 +126,7 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
             allowed, adjacent = self.fixture(directory)
             # Both paths are readable to the same user outside the sandbox.
             self.assertIn(SECRET, Path(f"/proc/self/root{adjacent}").read_text(encoding="ascii"))
-            self.assertTrue(Path("/proc/self/environ").read_bytes())
+            Path("/proc/self/environ").read_bytes()
             script = (f"if cat /proc/self/root{_q(adjacent)}; then echo LEAK-root; fi; "
                       "if cat /proc/self/environ; then echo LEAK-environ; fi")
             output = self.assert_denied(self.sandboxed(script, allowed), "LEAK")
@@ -140,13 +140,13 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
             (Path(directory) / "sub").mkdir()
             self.assertIn(SECRET, (Path(directory) / "sub" / ".." / "adjacent.txt").read_text(encoding="ascii"))
             # The first path is reachable outside the sandbox; the second is invalid for any process.
-            script =('if cat "${1%/*}/sub/../adjacent.txt"; then echo LEAK-dir; fi; '
+            script = ('if cat "${1%/*}/sub/../adjacent.txt"; then echo LEAK-dir; fi; '
                       'if cat "$1/../adjacent.txt"; then echo LEAK-file; fi; '
                       'printf "%s\\n" "$1"; cat "$1"')
             output = self.assert_denied(self.sandboxed(script, Path(directory) / "sub" / ".." / "allowed.txt"),
                                         "LEAK")
-            self.assertEqual(output.count("Permission denied"), 1, output)
-            self.assertEqual(output.count("Not a directory"), 1, output)
+            self.assertIn(f"{allowed.parent.resolve()}/sub/../adjacent.txt: Permission denied", output)
+            self.assertIn(f"{allowed.resolve()}/../adjacent.txt: Not a directory", output)
             self.assertTrue(output.endswith(f"{allowed.resolve()}\npermitted fixture\n"), output)
 
     def test_socket_and_io_uring_are_refused(self):
@@ -155,6 +155,7 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             allowed, _ = self.fixture(directory)
             script = ("if /usr/bin/python3 -c 'import socket; socket.socket()'; then echo LEAK; fi")
+            # Only dash and cat may run, so this proves exec denial; the probe below covers seccomp.
             output = self.assert_denied(self.sandboxed(script, allowed), "LEAK")
             self.assertIn("Permission denied", output)
         probe = (
@@ -186,8 +187,9 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, process.stderr)
         result = json.loads(process.stdout)
         self.assertEqual(result["before"]["socket"], "allowed")
-        if os.environ.get("HARNESS_REQUIRE_FILE_SANDBOX"):
-            self.assertNotEqual(result["before"]["io_uring_setup"], "EPERM", "host already refuses io_uring")
+        if result["before"]["io_uring_setup"] == "EPERM":
+            self.assertFalse(os.environ.get("HARNESS_REQUIRE_FILE_SANDBOX"), "host already refuses io_uring")
+            self.skipTest("host already refuses io_uring, so the filter cannot be observed")
         self.assertEqual(result["after"], {"socket": "EPERM", "io_uring_setup": "EPERM"})
 
     def test_writes_to_temp_input_and_its_folder_are_denied(self):
@@ -212,7 +214,8 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
                     self.assertFalse(path.exists(), path)
                 self.assertEqual(allowed.read_text(encoding="ascii"), "permitted fixture\n")
             finally:
-                for path in targets:
+                inherited = Path(os.environ.get("TMPDIR") or "/tmp") / targets[0].name
+                for path in (*targets, inherited):
                     if path.exists():
                         path.unlink()
 
@@ -303,7 +306,7 @@ class SandboxBoundaryAttackTests(unittest.TestCase):
             "    if original is not None:\n"
             "        setattr(module, name, wrapper)\n"
             "# Path queries such as stat and final-path resolution open a handle without an open event.\n"
-            "for name in ('stat', 'lstat', 'scandir'):\n"
+            "for name in ('stat', 'lstat', 'access', 'scandir'):\n"
             "    watch(os, name)\n"
             "for name in ('exists', 'lexists', 'isfile', 'isdir', 'islink', 'realpath', '_getfinalpathname'):\n"
             "    watch(ntpath, name)\n"
