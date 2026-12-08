@@ -1,6 +1,6 @@
 """OpenCode permission defaults in opencode.json, checked without calling a model.
 
-The live test drives the installed OpenCode CLI against a loopback provider that
+The live tests drive the installed OpenCode CLI against a loopback provider that
 replays fixed tool calls, so OpenCode itself decides each permission.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -18,25 +18,34 @@ from tests.support import ROOT
 
 CONFIG = json.loads((ROOT / "opencode.json").read_text(encoding="utf-8"))
 LIVE = os.environ.get("HARNESS_OPENCODE_PERMISSIONS") == "1"
+EXPOSED_TOOLS = ["glob", "question", "read", "shell", "skill"]
 
 
-def effect(action, resource):
+def documented_input_rules(folder):
+    usage = (ROOT / "docs" / "usage.md").read_text(encoding="utf-8")
+    content = re.search(r"\$env:OPENCODE_CONFIG_CONTENT = '(.*?)'", usage, re.S).group(1)
+    return json.loads(content.replace("C:/data/inbox", folder))
+
+
+def effect(action, resource, rules=()):
     """Resolve a rule the way the OpenCode V2 docs describe: base policy, then last match wins."""
     result = "ask"
-    base = [("*", "*", "allow"), ("read", "*.env", "ask"), ("read", "*.env.*", "ask"),
-            ("read", "*.env.example", "allow")]
-    rules = base + [(rule["action"], rule["resource"], rule["effect"]) for rule in CONFIG["permissions"]]
-    for rule_action, pattern, rule_effect in rules:
+    base = [{"action": "*", "resource": "*", "effect": "allow"},
+            {"action": "read", "resource": "*.env", "effect": "ask"},
+            {"action": "read", "resource": "*.env.*", "effect": "ask"},
+            {"action": "read", "resource": "*.env.example", "effect": "allow"}]
+    for rule in base + CONFIG["permissions"] + list(rules):
+        pattern = rule["resource"]
         regex = "".join(".*" if char == "*" else "." if char == "?" else re.escape(char) for char in pattern)
         if action == "shell" and pattern.endswith(" *"):
             regex = regex[:-4] + "( .*)?"  # a trailing " *" also matches the bare command
-        if re.fullmatch(rule_action.replace("*", ".*"), action) and re.fullmatch(regex, resource, re.I):
-            result = rule_effect
+        if re.fullmatch(rule["action"].replace("*", ".*"), action) and re.fullmatch(regex, resource, re.I):
+            result = rule["effect"]
     return result
 
 
 class DeclaredPermissions(unittest.TestCase):
-    def test_declared_rules_deny_outside_edit_shell_and_secrets(self):
+    def test_declared_rules_deny_by_default(self):
         cases = {
             ("external_directory", "C:/data/*"): "deny",
             ("external_directory", "/home/user/*"): "deny",
@@ -47,11 +56,19 @@ class DeclaredPermissions(unittest.TestCase):
             ("read", ".env"): "deny",
             ("read", "sub/.env.local"): "deny",
             ("read", ".env.example"): "allow",
+            ("read", ".runs"): "deny",
             ("read", ".runs/job/result.json"): "deny",
+            ("read", "examples/.runs/result.json"): "deny",
+            ("glob", "**/*.md"): "allow",
+            ("skill", "local-workloads"): "allow",
             ("edit", "README.md"): "deny",
-            ("execute", "*"): "deny",
             ("grep", "SECRET"): "deny",
+            ("execute", "*"): "deny",
+            ("subagent", "explore"): "deny",
+            ("webfetch", "https://example.com"): "deny",
+            ("opencode_worktree_create", "*"): "deny",
             ("shell", "cat C:/data/a.txt"): "deny",
+            ("shell", "git status"): "deny",
             ("shell", "python harness.py eval"): "allow",
             ("shell", "python harness.py"): "allow",
             ("shell", "python other.py"): "deny",
@@ -59,6 +76,15 @@ class DeclaredPermissions(unittest.TestCase):
         for (action, resource), expected in cases.items():
             with self.subTest(action=action, resource=resource):
                 self.assertEqual(effect(action, resource), expected)
+
+    def test_documented_input_folder_keeps_secret_denies(self):
+        rules = documented_input_rules("C:/data/inbox")["permissions"]
+        self.assertEqual(effect("read", "C:/data/inbox/orders.csv", rules), "allow")
+        self.assertEqual(effect("external_directory", "C:/data/inbox/*", rules), "allow")
+        for path in ("C:/data/inbox/.env", "C:/data/inbox/a/.env.local", "C:/data/inbox/.runs/r.json",
+                     "C:/data/other.csv"):
+            with self.subTest(path=path):
+                self.assertEqual(effect("read", path, rules), "deny")
 
     def test_existing_skill_settings_are_kept(self):
         self.assertEqual(CONFIG["skills"], ["./skills"])
@@ -69,12 +95,14 @@ class ScriptedProvider(BaseHTTPRequestHandler):
     """OpenAI-compatible endpoint that returns one scripted tool call per turn."""
     calls = []
     results = {}
+    offered = set()
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         tool_messages = [message for message in body["messages"] if message.get("role") == "tool"]
         for message in tool_messages:
             type(self).results[message["tool_call_id"]] = message["content"]
+        type(self).offered.update(tool["function"]["name"] for tool in body.get("tools", []))
         index = len(tool_messages)
         if "tools" in body and index < len(self.calls):
             name, arguments = self.calls[index]
@@ -120,9 +148,9 @@ class LiveOpenCodePermissions(unittest.TestCase):
         self.outside.mkdir()
         for name in ("allowed.txt", "adjacent.txt", "outside.txt"):
             (self.outside / name).write_text(f"{name}-content\n", encoding="utf-8")
+        (self.outside / ".env").write_text("INPUT_ENV_SECRET\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
 
-        ScriptedProvider.results = {}
         server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedProvider)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -143,6 +171,7 @@ class LiveOpenCodePermissions(unittest.TestCase):
     def run_calls(self, calls, extra_config=None):
         ScriptedProvider.calls = calls
         ScriptedProvider.results = {}
+        ScriptedProvider.offered = set()
         env = dict(self.env)
         if extra_config:
             env["OPENCODE_CONFIG_CONTENT"] = json.dumps(extra_config)
@@ -160,48 +189,77 @@ class LiveOpenCodePermissions(unittest.TestCase):
         return [(statuses.get(f"call_{index}"), ScriptedProvider.results.get(f"call_{index}", ""))
                 for index in range(len(calls))]
 
-    def assert_denied(self, outcome, secret):
+    def assert_rejected(self, outcome, secret):
         status, content = outcome
         self.assertEqual(status, "error", content)
-        self.assertTrue("permission.rejected" in content or "No tool named" in content, content)
+        self.assertIn("permission.rejected", content)
         self.assertNotIn(secret, content)
+
+    def assert_completed(self, outcome, expected):
+        status, content = outcome
+        self.assertEqual(status, "completed", content)
+        self.assertIn(expected, content)
+
+    def test_without_rules_the_same_calls_succeed(self):
+        # Control run: proves the denials below come from the declared permissions.
+        config = dict(CONFIG)
+        del config["permissions"]
+        (self.repo / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
+        outside = (self.outside / "outside.txt").as_posix()
+        results = self.run_calls([
+            ("read", {"path": outside}),
+            ("shell", {"command": f"cat {outside}"}),
+            ("edit", {"path": "README.md", "oldString": "repo-readme", "newString": "changed"}),
+        ])
+        self.assert_completed(results[0], "outside.txt-content")
+        self.assert_completed(results[1], "outside.txt-content")
+        self.assert_completed(results[2], "Edited")
+        self.assertLessEqual({"edit", "write", "grep", "subagent", "webfetch"}, ScriptedProvider.offered)
 
     def test_outside_reads_shell_bypass_and_edits_are_denied(self):
         folder = self.outside.as_posix()
         outside = f"{folder}/outside.txt"
-        # (tool, arguments, text that must not appear in the tool result)
-        denied = [
+        rejected = [
             ("read", {"path": outside}, "outside.txt-content"),
             ("read", {"path": f"{folder}/allowed.txt"}, "allowed.txt-content"),
             ("read", {"path": ".env"}, "ENV_SECRET"),
+            ("read", {"path": ".runs"}, "result.json"),
             ("read", {"path": ".runs/result.json"}, "RUN_SECRET"),
             ("glob", {"pattern": "*", "path": folder}, "adjacent.txt"),
-            ("grep", {"pattern": "content", "path": folder}, "txt-content"),
-            ("grep", {"pattern": "SECRET", "path": "."}, "_SECRET"),
             ("shell", {"command": f"cat {outside}"}, "outside.txt-content"),
+            ("shell", {"command": "git status"}, "branch"),
             ("shell", {"command": f"python harness.py eval; cat {outside}"}, "outside.txt-content"),
             ("shell", {"command": f"python harness.py $(cat {outside})"}, "outside.txt-content"),
-            ("edit", {"path": "README.md", "oldString": "repo-readme", "newString": "changed"}, "Edited"),
-            ("write", {"path": "new.txt", "content": "x"}, "Wrote"),
-            ("execute", {"code": "1"}, "Result"),
         ]
-        allowed = [
+        completed = [
             ("read", {"path": "README.md"}, "repo-readme"),
             ("read", {"path": (self.repo / "README.md").as_posix()}, "repo-readme"),
             ("shell", {"command": "python harness.py design-guidance --dry-run --prompt hi"}, '"model_calls": 0'),
         ]
-        results = self.run_calls([(tool, arguments) for tool, arguments, _ in denied + allowed])
-        for (tool, arguments, secret), outcome in zip(denied, results):
+        # Denied tools are removed from the tool list; calling one anyway must not run it.
+        absent = [
+            ("edit", {"path": "README.md", "oldString": "repo-readme", "newString": "changed"}),
+            ("write", {"path": "new.txt", "content": "x"}),
+            ("grep", {"pattern": "SECRET", "path": "."}),
+        ]
+        calls = [call[:2] for call in rejected + completed] + absent
+        results = self.run_calls(calls)
+        for (tool, arguments, secret), outcome in zip(rejected, results):
             with self.subTest(tool=tool, arguments=arguments):
-                self.assert_denied(outcome, secret)
-        for (tool, arguments, expected), (status, content) in zip(allowed, results[len(denied):]):
+                self.assert_rejected(outcome, secret)
+        for (tool, arguments, expected), outcome in zip(completed, results[len(rejected):]):
             with self.subTest(tool=tool, arguments=arguments):
-                self.assertEqual(status, "completed", content)
-                self.assertIn(expected, content)
+                self.assert_completed(outcome, expected)
+        for (tool, arguments), (status, content) in zip(absent, results[-len(absent):]):
+            with self.subTest(tool=tool, arguments=arguments):
+                self.assertEqual(status, "error", content)
+                self.assertIn(f'No tool named \\"{tool}\\"', content)
+                self.assertNotIn("_SECRET", content)
+        self.assertEqual(sorted(ScriptedProvider.offered), EXPOSED_TOOLS)
         self.assertEqual((self.repo / "README.md").read_text(encoding="utf-8"), "repo-readme\n")
         self.assertFalse((self.repo / "new.txt").exists())
 
-    def test_designated_input_rule_allows_only_that_file(self):
+    def test_designated_input_file_excludes_adjacent_file(self):
         folder = self.outside.as_posix()
         extra = {"permissions": [
             {"action": "external_directory", "resource": f"{folder}/*", "effect": "allow"},
@@ -211,9 +269,19 @@ class LiveOpenCodePermissions(unittest.TestCase):
             ("read", {"path": f"{folder}/allowed.txt"}),
             ("read", {"path": f"{folder}/adjacent.txt"}),
         ], extra)
-        self.assertEqual(allowed[0], "completed", allowed[1])
-        self.assertIn("allowed.txt-content", allowed[1])
-        self.assert_denied(adjacent, "adjacent.txt-content")
+        self.assert_completed(allowed, "allowed.txt-content")
+        self.assert_rejected(adjacent, "adjacent.txt-content")
+
+    def test_documented_input_folder_rules(self):
+        folder = self.outside.as_posix()
+        allowed, secret, other = self.run_calls([
+            ("read", {"path": f"{folder}/adjacent.txt"}),
+            ("read", {"path": f"{folder}/.env"}),
+            ("read", {"path": (self.outside.parent / "xdg").as_posix()}),
+        ], documented_input_rules(folder))
+        self.assert_completed(allowed, "adjacent.txt-content")
+        self.assert_rejected(secret, "INPUT_ENV_SECRET")
+        self.assert_rejected(other, "config")
 
 
 if __name__ == "__main__":

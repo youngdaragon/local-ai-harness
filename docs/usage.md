@@ -37,18 +37,27 @@ python harness.py sandbox-worker --runtime opencode --input ./allowed.txt
 
 ### OpenCode 권한 기본값
 
-저장소의 `opencode.json`은 OpenCode 2 권한 규칙으로 저장소 밖 경로 접근, 파일 편집·작성, `execute`, `python harness.py …` 외의 셸 명령, `grep`, `.env`·`.env.*`(`.env.example` 제외)와 `.runs/` 읽기를 거부합니다. `grep`은 검색 경로를 권한으로 제한할 수 없어 함께 막았습니다. 저장소 안의 다른 파일 읽기와 `glob`은 허용합니다. **이 규칙은 OpenCode 앱 수준 경계이며 OS 경계가 아닙니다.** 하네스 명령은 인자로 받은 경로를 직접 열기 때문에 이 규칙이 그 경로를 제한하지 않습니다. 편집이 막혀 있으므로 입력 원문 저장처럼 파일 작성이 필요한 단계는 OpenCode 밖에서 수행하세요.
+저장소의 `opencode.json`은 OpenCode 2 권한을 기본 거부로 두고 `read`, `glob`, `skill`, `question`, `python harness.py …` 셸 명령만 허용합니다. 따라서 저장소 밖 경로 접근, 파일 편집·작성, 다른 셸 명령, `grep`, 웹 요청, 하위 에이전트, 워크트리 생성 같은 나머지 도구는 거부되거나 목록에 나타나지 않습니다. 저장소 안에서도 `.env`·`.env.*`(`.env.example` 제외)와 `.runs` 폴더는 읽지 않습니다. `grep`은 검색 경로를 권한으로 제한할 수 없어 함께 막았습니다.
 
-저장소 밖 입력 폴더를 허용하려면 저장소 설정보다 나중에 적용되는 `OPENCODE_CONFIG_CONTENT`에 그 폴더만 추가합니다. 마지막으로 일치한 규칙이 적용되고, 패턴의 `*`는 `/`를 포함한 모든 문자와 일치합니다.
+**이 규칙은 OpenCode 앱 수준 경계이며 OS 경계가 아닙니다.** 허용된 하네스 명령은 인자로 받은 경로를 직접 읽고 `--job` 파일이나 `.runs/`에 기록하며, 이 규칙은 그 경로를 제한하지 않습니다. 하네스 명령 외의 파일 작성은 OpenCode 밖에서 수행하세요.
 
-```sh
-OPENCODE_CONFIG_CONTENT='{"permissions":[{"action":"external_directory","resource":"C:/data/inbox/*","effect":"allow"},{"action":"read","resource":"C:/data/inbox/*","effect":"allow"}]}' opencode
+저장소 밖 입력 폴더는 저장소 설정 다음에 적용되는 `OPENCODE_CONFIG_CONTENT`로 추가합니다. 마지막으로 일치한 규칙이 적용되고 `*`는 `/`를 포함한 모든 문자와 일치하므로, 폴더를 허용한 뒤 비밀 경로 거부를 다시 적습니다. PowerShell 예시입니다.
+
+```powershell
+$env:OPENCODE_CONFIG_CONTENT = '{"permissions":[
+  {"action":"external_directory","resource":"C:/data/inbox/*","effect":"allow"},
+  {"action":"read","resource":"C:/data/inbox/*","effect":"allow"},
+  {"action":"read","resource":"*.env","effect":"deny"},
+  {"action":"read","resource":"*.env.*","effect":"deny"},
+  {"action":"read","resource":"*/.runs","effect":"deny"},
+  {"action":"read","resource":"*/.runs/*","effect":"deny"}]}'
+opencode
 ```
 
 설치된 OpenCode 2로 규칙을 확인하려면 아래 시험을 실행하세요. 고정된 도구 호출을 돌려주는 루프백 공급자를 사용하므로 모델을 호출하지 않습니다.
 
-```sh
-HARNESS_OPENCODE_PERMISSIONS=1 python -m unittest tests.integration.test_opencode_permissions -v
+```powershell
+$env:HARNESS_OPENCODE_PERMISSIONS = "1"; python -m unittest tests.integration.test_opencode_permissions -v
 ```
 
 ### UI 디자인 지침 선택
