@@ -50,7 +50,8 @@ $env:OPENCODE_CONFIG_CONTENT = '{"permissions":[
   {"action":"read","resource":"*.env","effect":"deny"},
   {"action":"read","resource":"*.env.*","effect":"deny"},
   {"action":"read","resource":"*/.runs","effect":"deny"},
-  {"action":"read","resource":"*/.runs/*","effect":"deny"}]}'
+  {"action":"read","resource":"*/.runs/*","effect":"deny"},
+  {"action":"read","resource":"*.env.example","effect":"allow"}]}'
 opencode
 ```
 

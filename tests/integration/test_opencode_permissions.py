@@ -58,6 +58,7 @@ class DeclaredPermissions(unittest.TestCase):
             ("read", ".env.example"): "allow",
             ("read", ".runs"): "deny",
             ("read", ".runs/job/result.json"): "deny",
+            ("read", "examples/.runs"): "deny",
             ("read", "examples/.runs/result.json"): "deny",
             ("glob", "**/*.md"): "allow",
             ("skill", "local-workloads"): "allow",
@@ -81,6 +82,7 @@ class DeclaredPermissions(unittest.TestCase):
         rules = documented_input_rules("C:/data/inbox")["permissions"]
         self.assertEqual(effect("read", "C:/data/inbox/orders.csv", rules), "allow")
         self.assertEqual(effect("external_directory", "C:/data/inbox/*", rules), "allow")
+        self.assertEqual(effect("read", ".env.example", rules), "allow")
         for path in ("C:/data/inbox/.env", "C:/data/inbox/a/.env.local", "C:/data/inbox/.runs/r.json",
                      "C:/data/other.csv"):
             with self.subTest(path=path):
@@ -208,7 +210,7 @@ class LiveOpenCodePermissions(unittest.TestCase):
         outside = (self.outside / "outside.txt").as_posix()
         results = self.run_calls([
             ("read", {"path": outside}),
-            ("shell", {"command": f"cat {outside}"}),
+            ("shell", {"command": f"cat \"{outside}\""}),
             ("edit", {"path": "README.md", "oldString": "repo-readme", "newString": "changed"}),
         ])
         self.assert_completed(results[0], "outside.txt-content")
@@ -226,10 +228,10 @@ class LiveOpenCodePermissions(unittest.TestCase):
             ("read", {"path": ".runs"}, "result.json"),
             ("read", {"path": ".runs/result.json"}, "RUN_SECRET"),
             ("glob", {"pattern": "*", "path": folder}, "adjacent.txt"),
-            ("shell", {"command": f"cat {outside}"}, "outside.txt-content"),
+            ("shell", {"command": f"cat \"{outside}\""}, "outside.txt-content"),
             ("shell", {"command": "git status"}, "branch"),
-            ("shell", {"command": f"python harness.py eval; cat {outside}"}, "outside.txt-content"),
-            ("shell", {"command": f"python harness.py $(cat {outside})"}, "outside.txt-content"),
+            ("shell", {"command": f"python harness.py eval; cat \"{outside}\""}, "outside.txt-content"),
+            ("shell", {"command": f"python harness.py $(cat \"{outside}\")"}, "outside.txt-content"),
         ]
         completed = [
             ("read", {"path": "README.md"}, "repo-readme"),
