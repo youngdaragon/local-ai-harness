@@ -4,7 +4,7 @@
 
 - 중첩 JSONL 결과의 검수에는 로컬 Ollama를 사용할 수 있습니다. `dispatch`는 독립 워커를 실행하고 최종 검수 상태를 저장합니다. [디스패치 설계](dispatch-plan.md)
 - 문서 작업은 원문에서 필수 날짜와 금액을 대조하고 작업 ID, 승인 상태, 근거 행과 미확인 항목을 회신합니다. [문서 작업 인계와 회신](dispatch-plan.md#문서-작업-인계와-회신)
-- 무료 검수 어댑터 설정은 `provider`(`antigravity`, `grok`, `copilot`, `opencode` 중 하나)와 `argv`(실행 파일의 절대 경로로 시작하는 인자 배열, Windows에서는 `.exe`) 두 키로 구성합니다. `run --free-config`에는 설정 객체 하나를, `dispatch --reviewers`에는 공급자마다 설정 객체 하나를 우선순위 순으로 담은 JSON 배열을 지정합니다.
+- 무료 검수 어댑터 설정은 `provider`(`antigravity`, `grok`, `copilot`, `opencode` 중 하나)와 `argv`(실행 파일의 절대 경로로 시작하는 인자 배열, Windows에서는 `.exe`) 두 키로 구성합니다. `run --free-config`에는 설정 객체 하나를, `dispatch --reviewers`에는 공급자마다 설정 객체 하나를 우선순위 순으로 담은 JSON 배열을 지정합니다. 하네스는 동봉 OpenCode 어댑터만 실행합니다. `provider`가 `opencode`이고 `argv`가 `[python 경로, 저장소의 review_opencode.py, opencode 실행 파일]`(마지막에 `--console` 선택)일 때만 하네스 자신의 Python으로 동봉 파일을 실행하며, 첫 항목의 Python은 쓰지 않습니다. 그 밖의 설정(복사본·링크 경로, 다른 인자, Copilot·Grok·Antigravity 어댑터)은 어댑터를 시작하기 전에 종료 코드 1과 `status: blocked`, `reason: reviewer_tools_unbounded`, `adapter_started: false`를 반환합니다.
 - `dispatch`의 워커 후보 배정과 명시적으로 설정한 외부 어댑터의 사전 평가에는 Laya가 사용됩니다. `python -m pip install --target .runs/laya laya==0.5.3` 후 `python route_laya.py --preload`로 영어 체크포인트를 준비합니다. 공유 설치의 경우 `HARNESS_LAYA_ROOT`를 `laya/`와 `laya-cache/`가 있는 디렉터리로 지정합니다. 실행 중에는 오프라인으로 읽습니다.
 - 로컬 Ollama 전송기와 OpenCode 로컬 어댑터는 태그·다이제스트를 대조하고 `remote_model`이나 `remote_host`가 표시된 모델을 거절합니다. 외부 어댑터는 Laya 사전 평가를 한 번 거칩니다. 평가에는 최대 35초를 쓰며, 사전 평가와 어댑터 실행은 전체 한도(`run` 15초, `dispatch` 50초)를 공유합니다. 후보와 신뢰도 0.65 이상이 일치하면 `laya`, 유효한 보류 또는 저신뢰 결과에서 평가 후보를 사용하면 `evaluated_fallback`으로 기록합니다.
 - 게이트웨이는 `.runs/gateway/`에 호출별 JSONL을 남깁니다. `adapter_start`는 외부 어댑터 프로세스 시작 시도를, `backend_start`는 Ollama 전송 또는 내장 OpenCode 추론 명령 시작 시도를 기록합니다. 외부 어댑터의 실제 추론 수는 어댑터 자체 기록으로 확인합니다. 검증된 로컬 경로는 `policy: fixed_local`, 명시적인 OpenCode Console 경로는 `policy: free_console`으로 기록합니다. `HARNESS_GATEWAY_TRACES`로 경로를 바꿀 수 있습니다.
@@ -67,13 +67,13 @@ $env:HARNESS_OPENCODE_PERMISSIONS = "1"; python -m unittest tests.integration.te
 
 | 도구 | 통제 | 근거와 조건 |
 |---|---|---|
-| Copilot CLI 1.0.121 | 저장소 훅 | 저장소 권한 규칙은 조직 정책으로만 설정할 수 있어 `preToolUse` 훅을 사용합니다. 훅이 실패하면 호출이 거부되지만 시간 초과(30초)는 통과됩니다. 설치본의 `copilot help permissions`·`copilot help hooks` |
+| Copilot CLI 1.0.121 | 저장소 훅 | 저장소 권한 규칙은 조직 정책으로만 설정할 수 있어 `preToolUse` 훅을 사용합니다. 훅이 실패하면 호출이 거부되지만 시간 초과(30초)는 통과되므로, 게이트는 10초 안에 판정하지 못하면 스스로 거부합니다. Python 시작이 남은 20초를 넘기면 Copilot이 호출을 통과시킵니다. 설치본의 `copilot help permissions`·`copilot help hooks` |
 | Grok Build 1.0.106 | 저장소 훅 | 프로젝트 규칙은 거부가 허용보다 우선해 "저장소 밖 거부"를 표현할 수 없으므로 `PreToolUse` 훅(`failClosed`)을 사용합니다. 훅이 실패하거나 시간 초과되면 거부합니다. [Grok Build 권한](https://docs.grok.com/build/features/permissions) |
 | Antigravity CLI(`agy`) 1.5.27 | **권한 통제 불가** | 저장소 단위 권한 파일이 문서에 없습니다. `.agents/hooks.json` 훅은 신뢰 조건과 실패 시 동작이 문서에 없고, 모델 없이 도구 호출을 재생할 방법이 없어 검증하지 못했습니다. 이 저장소에서 Antigravity로 파일 작업을 하지 마세요. [Antigravity CLI 권한](https://antigravity.google/docs/cli/permissions) |
 
 **두 훅 모두 폴더를 신뢰해야 동작합니다.** 신뢰하지 않은 폴더에서 `copilot -p`(`--trust-folder` 없음)와 `grok -p`(`--trust` 없음)가 훅 없이 도구를 실행하는 것을 설치본으로 확인했습니다. 대화형 Copilot은 신뢰하지 않으면 종료되고, 대화형 Grok은 `/hooks-trust`로 신뢰하기 전까지 훅을 건너뜁니다(각 CLI 문서 기준). 이 통제는 앱 수준이며 OS 경계가 아닙니다. 허용된 하네스 명령은 인자로 받은 경로를 직접 읽고 `--job` 파일이나 `.runs/`에 기록하며, 게이트는 그 경로를 제한하지 않습니다.
 
-`run --free-config`와 `dispatch --reviewers`의 사용자 어댑터는 임시 작업 디렉터리에서 실행되므로 위 훅이 적용되지 않습니다. 어댑터가 호출하는 CLI의 도구 권한은 어댑터 인자가 정하며 하네스가 통제하지 않습니다.
+`run --free-config`와 `dispatch --reviewers`의 어댑터는 임시 작업 디렉터리에서 실행되어 위 훅이 적용되지 않습니다. 그래서 하네스가 모든 도구를 거부하는 OpenCode 설정을 직접 쓰는 동봉 어댑터만 허용하고, Copilot·Grok·Antigravity를 부르는 어댑터는 시작 전에 차단합니다([선택 기능](#선택-기능)). 하네스가 Copilot·Grok을 띄우는 경로는 이것뿐이므로, 하네스가 폴더 신뢰 없는 `-p` 실행을 시작하는 일은 없습니다.
 
 설치된 CLI로 확인하려면 아래 시험을 실행하세요. 고정된 도구 호출을 돌려주는 루프백 공급자를 사용하므로 모델을 호출하지 않습니다.
 

@@ -45,7 +45,7 @@ with TemporaryDirectory() as directory:
 - `log`는 256 KiB 이하 UTF-8 파일입니다. `request_id`는 1~256자, `log_format`은 `kv` 또는 `jsonl`입니다. 허용 모델은 `qwen3.5:4b`, `gemma3:1b`이며 `ollama_timeout`은 초 단위로 0 초과 60 이하입니다.
 - `payload["result"]`에 판정, 1부터 시작하는 `evidence_lines`, `abstain`이 있습니다. `needs_review`, `review`, `stages`에서 보류 근거와 단계별 `calls`, 토큰 수, 소요 시간을 확인할 수 있습니다.
 - `records` 기본값은 저장소 루트의 `.runs/`입니다. 입력 원문과 결과를 원자적으로 기록합니다. 기록에 실패하면 `record_write_failure`와 계산된 `report`를 반환합니다.
-- `free_config`를 생략하면 외부 검수 어댑터를 호출하지 않습니다. 선택적으로 지정하는 파일의 형식은 [무료 검수 어댑터 설정](usage.md)을 참고하세요. 유료 호출은 비활성화되어 있습니다.
+- `free_config`를 생략하면 외부 검수 어댑터를 호출하지 않습니다. 동봉 OpenCode 어댑터가 아닌 설정은 어댑터를 시작하기 전에 종료 코드 1과 `payload["status"] = "blocked"`, `payload["reason"] = "reviewer_tools_unbounded"`를 반환합니다. 선택적으로 지정하는 파일의 형식은 [무료 검수 어댑터 설정](usage.md)을 참고하세요. 유료 호출은 비활성화되어 있습니다.
 
 ## 정형 업무
 

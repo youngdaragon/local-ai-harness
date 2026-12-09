@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 from stat import S_ISREG
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
 
@@ -221,11 +222,41 @@ def valid_free_config(config):
     return executable.is_absolute() and (os.name != "nt" or executable.suffix.lower() == ".exe")
 
 
+BUNDLED_REVIEWERS = (ROOT / "review_opencode.py", ROOT / "local_ai_harness" / "providers" / "review_opencode.py")
+REVIEWER_BLOCKED = "reviewer_tools_unbounded"
+
+
+def bounded_reviewer_command(config):
+    """Return the command for a reviewer whose tools the harness bounds, or None.
+
+    Only the bundled OpenCode adapter qualifies: the harness runs its own copy with this
+    Python, and that copy writes the OpenCode settings that deny every tool. Any other
+    adapter, such as one calling Grok, Copilot or Antigravity, gets the tool permissions
+    its own arguments allow, and the repository hooks do not reach its temporary folder.
+    """
+    argv = config["argv"]
+    if config["provider"] != "opencode" or len(argv) not in (3, 4) or argv[3:] not in ([], ["--console"]):
+        return None
+    script, opencode = Path(argv[1]), Path(argv[2])
+    if not (script.is_absolute() and opencode.is_absolute()
+            and opencode.name.casefold() == ("opencode.exe" if os.name == "nt" else "opencode")):
+        return None
+    # The path must name the bundled file itself, not a link or copy that resolves to it.
+    for bundled in BUNDLED_REVIEWERS:
+        if (os.path.normcase(os.path.abspath(script)) == os.path.normcase(str(bundled))
+                and os.path.realpath(script) == os.path.realpath(bundled)):
+            return [sys.executable, str(bundled), *argv[2:]]
+    return None
+
+
 def ask_free(config, packet, decision, lines):
     if config is None:
         return stage("unconfigured"), False
     if not valid_free_config(config):
         return stage("invalid_config"), False
+    command = bounded_reviewer_command(config)
+    if command is None:
+        return stage(REVIEWER_BLOCKED), False
 
     start = monotonic()
     from local_ai_harness.providers import gateway
@@ -233,7 +264,7 @@ def ask_free(config, packet, decision, lines):
         with TemporaryDirectory() as directory, gateway.call(
                 config["provider"], "review log outcome", timeout=FREE_TIMEOUT) as deadline:
             exit_reason, data = run_bounded(
-                config["argv"], json.dumps(packet).encode(), deadline - monotonic(), FREE_OUTPUT_BYTES,
+                command, json.dumps(packet).encode(), deadline - monotonic(), FREE_OUTPUT_BYTES,
                 cwd=directory, env={**adapter_env(), "HARNESS_ADAPTER_DEADLINE": str(deadline)}, kill_tree=True,
             )
     except gateway.UpstreamFailure as error:
@@ -500,6 +531,8 @@ def analyze_log(*, log: Path, request_id: str, log_format: str = "kv", model: st
         config = strict_json(read_local(free_config, 4096)) if free_config else None
         if free_config and not valid_free_config(config):
             raise InputError("invalid_config")
+        if config and bounded_reviewer_command(config) is None:
+            return RunResult(1, {"status": "blocked", "reason": REVIEWER_BLOCKED, "adapter_started": False})
         report = assess(text, request_id, log_format, model=model,
                         ollama_timeout=ollama_timeout, free_config=config)
     except InputError as error:

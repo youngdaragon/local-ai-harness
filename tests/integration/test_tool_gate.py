@@ -183,6 +183,25 @@ class RecordedPayloads(unittest.TestCase):
                 with self.subTest(cli=cli, payload=payload):
                     self.assertEqual(self.run_gate(cli, payload)[key], "deny")
 
+    def test_a_stalled_call_is_denied_before_the_hook_timeout(self):
+        hook = json.loads((ROOT / ".github/hooks/harness-tool-gate.json").read_text(encoding="utf-8"))
+        limit = hook["hooks"]["preToolUse"][0]["timeoutSec"]
+        self.assertLess(tool_gate.DEADLINE, limit)
+        # The open stdin never ends, so only the gate's own deadline can answer.
+        process = subprocess.Popen([sys.executable, "-m", "local_ai_harness.tool_gate", "copilot"], cwd=ROOT,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.stdin.close)
+        try:
+            process.wait(timeout=limit)
+        finally:
+            if process.poll() is None:
+                process.kill()
+        reply = json.loads(process.stdout.read())
+        process.stdout.close()
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(reply["permissionDecision"], "deny")
+        self.assertIn(f"no decision within {tool_gate.DEADLINE} seconds", reply["permissionDecisionReason"])
+
     def test_unknown_cli_fails(self):
         completed = subprocess.run([sys.executable, "-m", "local_ai_harness.tool_gate", "other"], input="{}",
                                    cwd=ROOT, capture_output=True, text=True, timeout=30)

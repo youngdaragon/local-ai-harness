@@ -11,9 +11,13 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 INPUT_LIMIT = 1 << 20
+# Copilot lets a call run when its hook passes timeoutSec (30 in the hook file), so the
+# gate denies on its own after this many seconds, leaving the rest for Python to start.
+DEADLINE = 10
 REASON = "harness tool gate: "
 
 READS = {"copilot": {"view": "path"}, "grok": {"read_file": "target_file", "list_dir": "target_directory"}}
@@ -96,12 +100,28 @@ def _call(cli, event):
     return event.get("toolName"), args, event.get("cwd")
 
 
+def _reply(cli, reason):
+    reason = REASON + reason
+    return json.dumps({"permissionDecision": "deny", "permissionDecisionReason": reason} if cli == "copilot"
+                      else {"decision": "deny", "reason": reason})
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) != 1 or argv[0] not in READS:
         print("usage: python -m local_ai_harness.tool_gate copilot|grok", file=sys.stderr)
         return 2
     cli = argv[0]
+    answered = threading.Lock()
+
+    def give_up():
+        if answered.acquire(blocking=False):
+            print(_reply(cli, f"no decision within {DEADLINE} seconds"), flush=True)
+            os._exit(0)
+
+    watchdog = threading.Timer(DEADLINE, give_up)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         data = sys.stdin.buffer.read(INPUT_LIMIT + 1)
         if len(data) > INPUT_LIMIT:
@@ -109,12 +129,11 @@ def main(argv=None):
         reason = decide(cli, *_call(cli, json.loads(data)))
     except (ValueError, TypeError, RecursionError) as error:
         reason = f"unreadable tool call ({error})"
-    if reason is None:
-        return 0
-    reason = REASON + reason
-    reply = ({"permissionDecision": "deny", "permissionDecisionReason": reason} if cli == "copilot"
-             else {"decision": "deny", "reason": reason})
-    print(json.dumps(reply))
+    if not answered.acquire(blocking=False):
+        threading.Event().wait()  # the watchdog is replying and ends the process
+    watchdog.cancel()
+    if reason is not None:
+        print(_reply(cli, reason), flush=True)
     return 0
 
 
