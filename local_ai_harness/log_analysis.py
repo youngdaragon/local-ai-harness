@@ -311,8 +311,8 @@ def ask_free(config, packet, decision, lines):
                 or (metrics["output_tokens"] or 0) > MAX_OUTPUT_TOKENS):
             metrics["reason"] = "token_limit"
         elif response["outcome"] in ("denied", "quota", "auth_required") and "result" not in response:
-            metrics["reason"] = (response["reason"] if response.get("reason") in GPU_QUEUE_FAILURES
-                                 else response["outcome"])
+            metrics["reason"] = (response["reason"] if response.get("reason") in (
+                *GPU_QUEUE_FAILURES, "redaction_unavailable") else response["outcome"])
         elif response["outcome"] == "reviewed":
             verdict = verify_decision(response["result"], decision, lines)
             metrics["reason"] = verdict
