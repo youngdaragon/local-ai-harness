@@ -9,7 +9,7 @@ from time import monotonic
 
 from local_ai_harness.dispatch import task_runner as dispatch_tasks
 from local_ai_harness import log_analysis
-from local_ai_harness.guards import policy_screen
+from local_ai_harness.guards import injection_flag, policy_screen
 from local_ai_harness.log_analysis import INPUT_BYTES, read_local, result, scan, valid_free_config
 from local_ai_harness.paths import module_command
 from local_ai_harness.providers.observation import ERROR_KINDS, review_observation
@@ -295,7 +295,9 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                     jev["execution_failure"] = failure
                     write_job(path, job)
             if task:
-                job["worker"] = dispatch_tasks.work(request, job["criteria"], job["revision"], model, OLLAMA_PORT)
+                warning = injection_flag.WARNING if job.get("injection", {}).get("flagged") else None
+                job["worker"] = dispatch_tasks.work(request, job["criteria"], job["revision"], model, OLLAMA_PORT,
+                                                    warning=warning)
             else:
                 job["worker"] = selected_worker or work(request, route_packet, model, path.parent)
             job["worker_history"].append(job["worker"])
@@ -323,6 +325,10 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 if marks["needs_review"]:
                     job.update(status="awaiting_approval", reason="policy_flag")
                     break
+            if job.get("injection", {}).get("needs_review") and not job.get("injection_held"):
+                # Held once: after a person has looked, revisions and resumes do not stop here again.
+                job.update(injection_held=True, status="awaiting_approval", reason="injection_flag")
+                break
             write_job(path, job)
 
         worker = job["worker"]
@@ -475,6 +481,9 @@ def dispatch(*, job: Path, task: str | None = None, input: Path | None = None,
                        "status": "pending",
                        "worker": None, "workers": [], "worker_history": [], "routing": [], "reviews": [],
                        "revision": None, "reason": None}
+                if "text" in request:
+                    # Marked lines reach the worker with a warning; the job then waits for a person.
+                    job["injection"] = injection_flag.flag(request["text"], file=str(input), port=OLLAMA_PORT)
             if job["request"].get("task") and (reviewer_config or use_jev):
                 raise InputError("conflicting_task_options")
             if job["request"].get("task") == "codegen" and job["status"] != "approved":

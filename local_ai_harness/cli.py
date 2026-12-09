@@ -109,6 +109,8 @@ def main(argv=None):
     guidance.add_argument("--dry-run", action="store_true", help="report the selected path without opening it")
     screen = commands.add_parser("screen-output", help="mark worker output that may break the policy, for review")
     screen.add_argument("--input", type=Path, required=True)
+    injection = commands.add_parser("flag-injection", help="mark input lines that read like instructions, for review")
+    injection.add_argument("--input", type=Path, action="append", required=True)
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -144,6 +146,9 @@ def main(argv=None):
     elif args.command == "screen-output":
         from local_ai_harness.guards import policy_screen
         result = policy_screen.run(args.input)
+    elif args.command == "flag-injection":
+        from local_ai_harness.guards import injection_flag
+        result = injection_flag.run(args.input)
     elif args.command == "design-guidance":
         result = design_guidance(args.prompt, dry_run=args.dry_run)
     else:

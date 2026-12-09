@@ -169,10 +169,12 @@ def chat_body(request, prompt):
     return {"messages": [message]}
 
 
-def work(request, criteria, revision, model, port, *, codegen_metrics=None):
+def work(request, criteria, revision, model, port, *, codegen_metrics=None, warning=None):
     task = request["task"]
     metrics = codegen_metrics if codegen_metrics is not None and task == "codegen" else {}
     prompt = f"{criteria}\n\n{instructions(request)}"
+    if warning:
+        prompt += "\n\n" + warning
     if revision:
         prompt += "\n\nReview feedback to address:\n" + revision
     if task == "codegen":
