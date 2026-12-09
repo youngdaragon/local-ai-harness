@@ -32,7 +32,7 @@ TOP_K = 5
 FILE_LIMIT = 256 * 1024
 CALL_TIMEOUT = 120
 # Vectors are stored as float32; a larger value (or NaN, which fails every comparison) would not survive.
-FLOAT32_MAX = 3.4e38
+FLOAT32_MAX = 3.4028234663852886e38
 QUERY_PREFIX = "Instruct: Given a question, retrieve the passages of the repository that answer it\nQuery: "
 SKIP_DIRS = {".git", ".runs", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
@@ -68,14 +68,18 @@ def _scan(root, records):
     base, kept_out = os.path.realpath(root), os.path.realpath(records)
 
     def allowed(path):
-        real = os.path.realpath(path)
+        # strict: a path whose real place cannot be found raises OSError instead of passing unresolved.
+        real = os.path.realpath(path, strict=True)
         inside = _inside(base, real)
         return (inside is not None and _inside(kept_out, real) is None
                 and not any(_skipped(part) for part in Path(inside).parts))
 
     for directory, folders, names in os.walk(root, onerror=_raise):
-        folders[:] = sorted(folder for folder in folders
-                            if not _skipped(folder) and allowed(os.path.join(directory, folder)))
+        try:
+            folders[:] = sorted(folder for folder in folders
+                                if not _skipped(folder) and allowed(os.path.join(directory, folder)))
+        except OSError as error:
+            raise _WalkFailed from error
         for name in sorted(names):
             path = Path(directory) / name
             relative = path.relative_to(root).as_posix()
@@ -173,8 +177,11 @@ def _load(root, records):
         index = json.loads(_index_path(root, records).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if (not isinstance(index, dict) or index.get("model") != MODEL or type(index.get("dimension")) is not int
-            or index.get("root") != os.path.realpath(root)):
+    if (not isinstance(index, dict) or index.get("model") != MODEL or index.get("root") != os.path.realpath(root)
+            or not isinstance(index.get("files"), dict)):
+        return None
+    # An empty folder has no vectors yet; any other index must say their size.
+    if type(index.get("dimension")) is not int and (index.get("dimension") is not None or index["files"]):
         return None
     return index
 
@@ -195,7 +202,8 @@ def build(root, *, records=ROOT / ".runs"):
     """Index `root`, embedding only files whose content changed since the last run."""
     started = monotonic()
     root = Path(root)
-    if not root.is_dir() or any(_name(part) in {".git", ".runs"} for part in root.resolve().parts):
+    parts = root.absolute().parts + root.resolve().parts
+    if not root.is_dir() or any(_name(part) in {".git", ".runs"} for part in parts):
         return RunResult(1, {"error": "invalid_root"})
 
     def failed(failure, **more):
@@ -260,14 +268,19 @@ def search(root, query, *, records=ROOT / ".runs", top=TOP_K):
     vectors, failure = embed([QUERY_PREFIX + query])
     if failure:
         return RunResult(1, {"failure": failure, "model_calls": 1})
+    if index["files"] and len(vectors[0]) != index["dimension"]:
+        return RunResult(1, {"failure": "dimension_mismatch", "model_calls": 1})
+    scored = []
     try:
-        stored = [(_unpack(chunk["vector"]), name, chunk)
-                  for name, entry in index["files"].items() for chunk in entry["chunks"]]
+        for name, entry in index["files"].items():
+            for chunk in entry["chunks"]:
+                # One vector is decoded at a time, so a large index does not sit in memory twice.
+                vector = _unpack(chunk["vector"])
+                if len(vector) != index["dimension"]:
+                    return RunResult(1, {"failure": "invalid_index", "model_calls": 1})
+                scored.append((_cosine(vectors[0], vector), name, chunk))
     except (ValueError, KeyError, TypeError, AttributeError):
         return RunResult(1, {"failure": "invalid_index", "model_calls": 1})
-    if any(len(vector) != index["dimension"] for vector, _, _ in stored):
-        return RunResult(1, {"failure": "invalid_index", "model_calls": 1})
-    scored = [(_cosine(vectors[0], vector), name, chunk) for vector, name, chunk in stored]
     scored.sort(key=lambda item: -item[0])
     return RunResult(0, {"results": [{"path": name, "start_line": chunk["start_line"], "end_line": chunk["end_line"],
                                       "score": round(score, 4), "text": chunk["text"]}

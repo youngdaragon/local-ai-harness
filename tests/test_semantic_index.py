@@ -247,6 +247,45 @@ class SemanticIndex(unittest.TestCase):
         result = semantic_index.build(self.root, records=self.records)
         self.assertEqual(sorted(result.payload["indexed"]), ["docs/billing.md", "ops.md"])
 
+    def test_a_file_whose_real_path_cannot_be_found_is_not_read(self):
+        real = os.path.realpath
+
+        def failing(path, *, strict=False):
+            if str(path).endswith("ops.md"):
+                if strict:
+                    raise PermissionError("denied")
+                return str(path)
+            return real(path, strict=strict)
+        with patch.object(semantic_index.os.path, "realpath", failing):
+            result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((result.exit_code, result.payload["skipped"]["ops.md"]), (0, "unreadable"))
+        self.assertNotIn("Nightly backup runs before the deploy queue drains.\n", self.inputs())
+
+    @unittest.skipUnless(os.name == "nt", "directory junctions are a Windows feature")
+    def test_a_root_reached_through_a_record_folder_is_refused(self):
+        import _winapi
+        (self.root / "visible").mkdir()
+        _winapi.CreateJunction(str(self.root / "visible"), str(self.root / ".runs" / "link"))
+        result = semantic_index.build(self.root / ".runs" / "link", records=self.records)
+        self.assertEqual((result.exit_code, result.payload["error"]), (1, "invalid_root"))
+
+    def test_an_empty_folder_can_be_indexed_and_searched(self):
+        empty = self.base / "empty"
+        empty.mkdir()
+        self.assertEqual(semantic_index.build(empty, records=self.records).exit_code, 0)
+        result = semantic_index.search(empty, "refund", records=self.records)
+        self.assertEqual((result.exit_code, result.payload["results"]), (0, []))
+
+    def test_values_up_to_the_float32_limit_are_kept(self):
+        self.ollama.reply = lambda path, body: {"model": body["model"], "embeddings": [[3.401e38]] * len(body["input"])}
+        self.assertEqual(semantic_index.build(self.root, records=self.records).exit_code, 0)
+
+    def test_a_query_vector_of_another_size_fails_the_search(self):
+        semantic_index.build(self.root, records=self.records)
+        self.ollama.reply = lambda path, body: {"model": body["model"], "embeddings": [[1.0, 0.0]]}
+        result = semantic_index.search(self.root, "refund", records=self.records)
+        self.assertEqual((result.exit_code, result.payload["failure"]), (1, "dimension_mismatch"))
+
     def test_lines_end_only_at_newlines(self):
         pieces = list(semantic_index.chunks("one\x0btwo\rthree\nfour\n"))
         self.assertEqual(pieces, [(1, 2, "one\x0btwo\rthree\nfour\n")])
