@@ -453,7 +453,7 @@ import json, sys
 from unittest.mock import patch
 sys.path.insert(0, {str(ROOT)!r})
 from local_ai_harness.providers import review_opencode as adapter
-tag = {{'name': adapter.LOCAL_MODEL, 'digest': adapter.LOCAL_DIGEST}}
+tag = {{'name': adapter.LOCAL_MODEL, 'digest': adapter.LOCAL_DIGEST, 'size_vram': 0}}
 reply = json.dumps({{'type': 'text', 'part': {{'text': '{{\"outcome\":\"approved\"}}'}}}}).encode()
 with patch.object(adapter, 'local_json', return_value={{'models': [tag]}}), \\
      patch.object(adapter, 'run_bounded', return_value=('0', reply)):

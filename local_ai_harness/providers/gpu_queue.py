@@ -30,6 +30,8 @@ DEFAULT_WAIT_SECONDS = 300
 POLL_SECONDS = 0.2
 CATALOG_TIMEOUT = 3
 UNLOAD_SECONDS = 30
+# Time a worker may spend on the catalog and on confirming unloads, on top of its wait and its call.
+SETTLE_SECONDS = UNLOAD_SECONDS + 2 * CATALOG_TIMEOUT
 
 
 class GpuQueueTimeout(UpstreamFailure):
@@ -66,11 +68,15 @@ def placement(model):
 
 
 def worker_wait(model, wait=None):
-    """Return (seconds a worker for `model` may wait for the GPU, environment that sets it)."""
+    """Return (seconds to add to a worker's call timeout, environment that sets its GPU wait).
+
+    The added time covers the wait for the slot and the time to settle VRAM, so a busy GPU ends
+    in a queue reason from the worker rather than in the caller's generic timeout.
+    """
     if placement(model)["device"] == "cpu":
         return 0.0, None
     seconds = wait_limit() if wait is None else max(0.001, wait)
-    return seconds, {**os.environ, "HARNESS_GPU_WAIT_SECONDS": repr(seconds)}
+    return seconds + SETTLE_SECONDS, {**os.environ, "HARNESS_GPU_WAIT_SECONDS": repr(seconds)}
 
 
 def place(model, body):
@@ -134,11 +140,12 @@ def _gpu_models(model, port, fetch):
         loaded = fetch("GET", port, "/api/ps", timeout=CATALOG_TIMEOUT).get("models")
     except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
         raise UpstreamFailure("gpu_state_unavailable") from error
-    if not isinstance(loaded, list):
+    # Ollama always reports size_vram; an entry without it leaves VRAM use unknown.
+    if not isinstance(loaded, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("name"), str) and type(entry.get("size_vram")) is int
+            for entry in loaded):
         raise UpstreamFailure("gpu_state_unavailable")
-    return [entry["name"] for entry in loaded
-            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"] != model
-            and type(entry.get("size_vram")) is int and entry["size_vram"] > 0]
+    return [entry["name"] for entry in loaded if entry["name"] != model and entry["size_vram"] > 0]
 
 
 def _unload_others(model, port, fetch):
@@ -152,21 +159,29 @@ def _unload_others(model, port, fetch):
             raise UpstreamFailure("gpu_unload_failed") from error
     # Ollama may finish freeing memory after it answers the unload request.
     deadline = monotonic() + UNLOAD_SECONDS
-    while others and set(others) & set(_gpu_models(model, port, fetch)):
+    while others and _gpu_models(model, port, fetch):
         if monotonic() >= deadline:
             raise UpstreamFailure("gpu_unload_failed")
         sleep(POLL_SECONDS)
     return others
 
 
-def keep_briefly(model, port, fetch=local_json):
+def keep_briefly(model, port, fetch=local_json, *, timeout=CATALOG_TIMEOUT):
     """Set a short keep_alive on a loaded model whose request could not carry one."""
     try:
         fetch("POST", port, "/api/generate", json.dumps({"model": model, "keep_alive": KEEP_ALIVE}).encode(),
-              timeout=CATALOG_TIMEOUT)
+              timeout=timeout)
     except (HTTPException, OSError, ValueError, UpstreamFailure):
         return False
     return True
+
+
+def _remove(path):
+    # On Windows, status() reading the file at that moment makes deletion fail; status() ignores stale files.
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _waiting_hook():
@@ -224,7 +239,7 @@ def slot(model, port, *, role, wait=None, fetch=local_json):
                     break
             marker.close()
             marker = None
-            ticket.unlink(missing_ok=True)
+            _remove(ticket)
         wait_ms = round((monotonic() - started) * 1000)
         try:
             (directory / "holder.json").write_text(json.dumps({**me, "since": _now()}), encoding="utf-8")
@@ -240,14 +255,14 @@ def slot(model, port, *, role, wait=None, fetch=local_json):
             yield {"device": "gpu", "wait_ms": wait_ms, "unloaded": unloaded}
         finally:
             try:
-                (directory / "holder.json").unlink(missing_ok=True)
+                _remove(directory / "holder.json")
                 _record(directory, "released", model=model, role=role)
             finally:
                 _unlock(lock)
     finally:
         if marker:
             marker.close()
-            ticket.unlink(missing_ok=True)
+            _remove(ticket)
         lock.close()
 
 
@@ -271,7 +286,7 @@ def status():
         except OSError:
             continue
         if not alive:
-            path.unlink(missing_ok=True)
+            _remove(path)
             continue
         if entry := _read_json(path):
             waiting.append(entry)

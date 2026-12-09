@@ -197,7 +197,8 @@ def work(request, criteria, revision, model, port, *, codegen_metrics=None):
         artifact["validation"] = {"syntax": "passed" if content else "failed" if failure == "invalid_python"
                                  else "not_checked", "functional_tests": "not_run"}
     return {"model": model, "exit": "1" if failure else "0", "elapsed_ms": elapsed_ms, "artifact": artifact,
-            "failure": failure, "question": None, "provider_observation": metrics["provider_observation"]}
+            "failure": failure, "question": None, "provider_observation": metrics["provider_observation"],
+            "gpu_queue": metrics.get("gpu_queue")}
 
 
 def review(request, criteria, worker, model, port):
@@ -218,7 +219,7 @@ def review(request, criteria, worker, model, port):
     content, failure, elapsed_ms = generate(port, model, "chat", body, predict, 8192,
                                             metrics=metrics, role=f"review {task}")
     entry = {"model": model, "outcome": "failed", "reason": failure, "elapsed_ms": elapsed_ms,
-             "provider_observation": metrics["provider_observation"]}
+             "provider_observation": metrics["provider_observation"], "gpu_queue": metrics.get("gpu_queue")}
     if failure:
         return entry
     try:

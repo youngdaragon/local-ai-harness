@@ -139,6 +139,28 @@ class GpuQueue(QueueFixture):
         self.assertEqual(str(caught.exception), "gpu_unload_failed")
         self.assertFalse(gpu_queue.status()["locked"])
 
+    def test_a_model_that_appears_while_settling_stops_the_call(self):
+        self.ollama.loaded = [{"name": "qwen3.5:4b", "size_vram": 3_000_000_000}]
+        original = self.ollama.reply
+
+        def unload_then_load_another(path, body):
+            self.ollama.loaded.append({"name": "bonsai-2:27b", "size_vram": 5_000_000_000})
+            return original(path, body)
+
+        self.ollama.reply = unload_then_load_another
+        with patch.object(gpu_queue, "UNLOAD_SECONDS", 0.3):
+            with self.assertRaises(gpu_queue.UpstreamFailure) as caught:
+                with gpu_queue.slot("gemma4:12b", self.ollama.port, role="test"):
+                    self.fail("ran beside another GPU model")
+        self.assertEqual(str(caught.exception), "gpu_unload_failed")
+
+    def test_a_gpu_state_without_vram_sizes_stops_the_call(self):
+        self.ollama.loaded = [{"name": "qwen3.5:4b"}]
+        with self.assertRaises(gpu_queue.UpstreamFailure) as caught:
+            with gpu_queue.slot("gemma4:12b", self.ollama.port, role="test"):
+                self.fail("ran without knowing what holds VRAM")
+        self.assertEqual(str(caught.exception), "gpu_state_unavailable")
+
     def test_an_unreadable_gpu_state_stops_the_call(self):
         self.ollama.ps_status = 500
         with self.assertRaises(gpu_queue.UpstreamFailure) as caught:
@@ -225,7 +247,8 @@ class QueuedCalls(QueueFixture):
         self.ollama.tags = [{"name": "gemma4:12b", "digest": gpu_queue_digest("gemma4:12b")}]
         self.ollama.reply = self.generation
         self.hold("qwen3.5:4b")
-        payload = json.dumps({"model": "gemma4:12b", "prompt": "x", "stream": False}).encode()
+        payload = json.dumps({"model": "gemma4:12b", "prompt": "x", "stream": False,
+                              "keep_alive": gpu_queue.KEEP_ALIVE}).encode()
         code, output = run_bounded(module_command("local_ai_harness.providers.transports", str(self.ollama.port),
                                                   "gemma4:12b", "generate"),
                                    payload, 30, 65536, env={**os.environ, "HARNESS_GPU_WAIT_SECONDS": "0.3"})
@@ -263,6 +286,42 @@ class QueuedCalls(QueueFixture):
         self.assertEqual(report["stages"]["free"]["reason"], "gpu_unavailable")
         self.assertTrue(report["needs_review"])
 
+    def test_the_worker_refuses_a_request_without_the_short_keep_alive(self):
+        from local_ai_harness.paths import module_command
+        from local_ai_harness.providers.transports import run_bounded
+        self.ollama.tags = [{"name": "gemma4:12b", "digest": gpu_queue_digest("gemma4:12b")}]
+        payload = json.dumps({"model": "gemma4:12b", "prompt": "x", "keep_alive": -1}).encode()
+        code, output = run_bounded(module_command("local_ai_harness.providers.transports", str(self.ollama.port),
+                                                  "gemma4:12b", "generate"), payload, 30, 4096)
+        self.assertEqual((code, json.loads(output)), ("0", {"failure": "placement_mismatch"}))
+        self.assertEqual(self.ollama.calls, [])
+
+    def test_dispatch_holds_a_job_for_a_person_when_the_gpu_is_busy(self):
+        from local_ai_harness.api import dispatch
+        from local_ai_harness.dispatch import runner
+        self.ollama.tags = [{"name": model, "digest": gpu_queue_digest(model)}
+                            for model in ("gemma4:latest", "gemma4:26b-a4b-it-qat")]
+        self.ollama.reply = self.generation
+        self.hold("bonsai-2:27b")
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "notice.txt"
+            source.write_text("Maintenance notice.", encoding="utf-8")
+            job = Path(directory) / "job.json"
+            with patch.dict(os.environ, {"HARNESS_GPU_WAIT_SECONDS": "0.2"}),                     patch.object(runner, "OLLAMA_PORT", self.ollama.port),                     patch.object(runner, "invoke", return_value=("1", {}, 0)):
+                result = dispatch(job=job, task="translate", input=source, source_language="English",
+                                  target_language="Korean")
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual((result.payload["status"], result.payload["reason"]), ("awaiting_approval", "gpu_unavailable"))
+        self.assertEqual(result.payload["workers"], [])
+        self.assertEqual(result.payload["worker_history"][0]["failure"], "gpu_queue_timeout")
+        self.assertEqual(result.payload["reviews"], [])
+        self.assertEqual(self.ollama.calls, [])
+
+    def test_adapters_get_no_queue_folder_when_it_is_invalid(self):
+        from local_ai_harness.providers.transports import adapter_env
+        with patch.dict(os.environ, {"HARNESS_GPU_QUEUE": "relative/gpu"}):
+            self.assertNotIn("HARNESS_GPU_QUEUE", adapter_env())
+
     def test_the_worker_refuses_a_cpu_model_request_without_cpu_placement(self):
         from local_ai_harness.paths import module_command
         from local_ai_harness.providers.transports import run_bounded
@@ -287,7 +346,7 @@ class QueuedCalls(QueueFixture):
     def test_the_local_opencode_reviewer_shortens_keep_alive_after_its_run(self):
         from contextlib import chdir
         from local_ai_harness.providers import review_opencode
-        tag = {"name": review_opencode.LOCAL_MODEL, "digest": review_opencode.LOCAL_DIGEST}
+        tag = {"name": review_opencode.LOCAL_MODEL, "digest": review_opencode.LOCAL_DIGEST, "size_vram": 0}
         reply = json.dumps({"type": "text", "part": {"text": '{"outcome":"approved"}'}}).encode()
         with TemporaryDirectory() as directory, chdir(directory),                 patch.object(review_opencode, "local_json", return_value={"models": [tag]}) as fetch,                 patch.object(review_opencode, "run_bounded", return_value=("0", reply)):
             outcome = review_opencode.review("unused", {}, False)

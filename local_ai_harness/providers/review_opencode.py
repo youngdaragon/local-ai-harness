@@ -106,16 +106,18 @@ def review(executable, packet, console):
             # The local model shares the GPU with every other harness call; the console model does not.
             queue = nullcontext() if console else gpu_queue.slot(
                 LOCAL_MODEL, LOCAL_PORT, role="review evidence using OpenCode",
-                wait=max(0.0, deadline - monotonic()), fetch=local_json)
+                wait=min(gpu_queue.wait_limit(), max(0.0, deadline - monotonic())), fetch=local_json)
             with queue:
                 code, output = run_bounded(
                     [executable, "--standalone", "run", "--agent", "log-review",
                      "--model", model, "--format", "json", prompt],
                     b"", deadline - monotonic(), 32768, env=env, include_stderr=True, kill_tree=True,
                 )
-                if not console:
-                    # The OpenAI-compatible endpoint takes no keep_alive, so shorten it afterwards.
-                    gpu_queue.keep_briefly(LOCAL_MODEL, LOCAL_PORT, fetch=local_json)
+                remaining = deadline - monotonic()
+                if not console and code == "0" and remaining > 1:
+                    # The OpenAI-compatible endpoint takes no keep_alive, so shorten it after a run that loaded it.
+                    gpu_queue.keep_briefly(LOCAL_MODEL, LOCAL_PORT, fetch=local_json,
+                                           timeout=min(gpu_queue.CATALOG_TIMEOUT, remaining - 0.5))
     except UpstreamFailure as error:
         return {"outcome": "denied", "reason": str(error), **model_details}
     texts, errors, seen_steps, seen_errors = [], [], set(), set()

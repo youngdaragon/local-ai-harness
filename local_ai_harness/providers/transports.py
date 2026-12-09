@@ -40,8 +40,12 @@ def adapter_env():
     from local_ai_harness.providers import gpu_queue
     keys = ("SYSTEMROOT", "WINDIR", "PATH", "HARNESS_LAYA_ROOT", "HARNESS_GATEWAY_TRACES", "HARNESS_GPU_WAIT_SECONDS")
     # Adapters lack the variables that locate the user's state folder, so pass the queue folder itself.
-    return {**{key: os.environ[key] for key in keys if key in os.environ},
-            "HARNESS_GPU_QUEUE": str(gpu_queue.queue_dir())}
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    try:
+        env["HARNESS_GPU_QUEUE"] = str(gpu_queue.queue_dir())
+    except UpstreamFailure:
+        pass  # A GPU call in the adapter reports the invalid folder; a console call needs none.
+    return env
 
 
 def approved_local_tag(tags, model, digest):
@@ -292,7 +296,8 @@ def ollama_worker():
             raise UpstreamFailure("model_mismatch")
         from local_ai_harness.providers import gpu_queue
         options = body.get("options")
-        if (gpu_queue.placement(model)["device"] == "cpu"
+        if (body.get("keep_alive") != gpu_queue.KEEP_ALIVE
+                or gpu_queue.placement(model)["device"] == "cpu"
                 and not (isinstance(options, dict) and options.get("num_gpu") == 0)):
             raise UpstreamFailure("placement_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
