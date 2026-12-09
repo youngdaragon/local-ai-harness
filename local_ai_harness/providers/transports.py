@@ -44,7 +44,9 @@ def adapter_env():
     try:
         env["HARNESS_GPU_QUEUE"] = str(gpu_queue.queue_dir())
     except UpstreamFailure:
-        pass  # A GPU call in the adapter reports the invalid folder; a console call needs none.
+        # Pass the setting on as it is: a GPU call in the adapter reports it, a console call never reads it.
+        if "HARNESS_GPU_QUEUE" in os.environ:
+            env["HARNESS_GPU_QUEUE"] = os.environ["HARNESS_GPU_QUEUE"]
     return env
 
 

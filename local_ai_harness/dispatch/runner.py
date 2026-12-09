@@ -290,9 +290,10 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
             job["worker_history"].append(job["worker"])
             if job["worker"].get("failure") in log_analysis.GPU_QUEUE_FAILURES:
                 # A busy GPU goes to a person; it is not routed to another worker or reviewer.
-                # Resuming retries the same choice, so the attempt does not count against a worker.
+                # Resuming retries the same step: the attempt does not count against a worker, and the
+                # previous result and pending revision stay so the unchanged-result check still applies.
                 job["workers"].pop()
-                job.update(worker=None, status="awaiting_approval", reason="gpu_unavailable")
+                job.update(worker=previous, status="awaiting_approval", reason="gpu_unavailable")
                 break
             job.update(status="pending", revision=None)
             current_result = job["worker"]["artifact"].get("result")

@@ -47,7 +47,11 @@ def queue_dir():
             raise UpstreamFailure("invalid_gpu_queue")
         return Path(configured)
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME")
-    return (Path(base) if base else Path.home() / ".local" / "state") / "local-ai-harness" / "gpu"
+    try:
+        root = Path(base) if base else Path.home() / ".local" / "state"
+    except RuntimeError as error:  # no home folder in a reduced environment
+        raise UpstreamFailure("gpu_queue_unavailable") from error
+    return root / "local-ai-harness" / "gpu"
 
 
 def wait_limit():
@@ -149,16 +153,22 @@ def _gpu_models(model, port, fetch):
 
 
 def _unload_others(model, port, fetch):
-    """Unload other GPU models and return their names once /api/ps no longer lists them in VRAM."""
+    """Unload other GPU models and return their names once /api/ps no longer lists them in VRAM.
+
+    Every unload request and the confirmation share one UNLOAD_SECONDS deadline.
+    """
+    deadline = monotonic() + UNLOAD_SECONDS
     others = _gpu_models(model, port, fetch)
     for name in others:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise UpstreamFailure("gpu_unload_failed")
         try:
             fetch("POST", port, "/api/generate", json.dumps({"model": name, "keep_alive": 0}).encode(),
-                  timeout=UNLOAD_SECONDS)
+                  timeout=remaining)
         except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
             raise UpstreamFailure("gpu_unload_failed") from error
     # Ollama may finish freeing memory after it answers the unload request.
-    deadline = monotonic() + UNLOAD_SECONDS
     while others and _gpu_models(model, port, fetch):
         if monotonic() >= deadline:
             raise UpstreamFailure("gpu_unload_failed")
@@ -237,6 +247,8 @@ def slot(model, port, *, role, wait=None, fetch=local_json):
                             holder=info["holder"])
                     raise GpuQueueTimeout(info)
                 sleep(POLL_SECONDS)
+                if monotonic() - started >= limit:
+                    continue  # a late wake-up past the limit ends in the timeout above
                 if _try_lock(lock):
                     break
             marker.close()

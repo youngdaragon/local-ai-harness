@@ -319,16 +319,27 @@ class QueuedCalls(QueueFixture):
         self.assertEqual(result.payload["reviews"], [])
         self.assertEqual(self.ollama.calls, [])
 
-    def test_adapters_get_no_queue_folder_when_it_is_invalid(self):
+    def test_adapters_receive_an_invalid_queue_folder_unchanged_so_a_gpu_call_reports_it(self):
         from local_ai_harness.providers.transports import adapter_env
         with patch.dict(os.environ, {"HARNESS_GPU_QUEUE": "relative/gpu"}):
-            self.assertNotIn("HARNESS_GPU_QUEUE", adapter_env())
+            self.assertEqual(adapter_env()["HARNESS_GPU_QUEUE"], "relative/gpu")
+
+    def test_a_late_wake_up_after_the_limit_does_not_take_the_slot(self):
+        _, release = self.hold()
+        clock = iter([0.0, 0.0, 0.5])  # start, check before sleeping, late wake-up
+        with patch.object(gpu_queue, "monotonic", lambda: next(clock, 0.5)), \
+                patch.object(gpu_queue, "sleep", lambda seconds: release()), \
+                patch.object(gpu_queue, "POLL_SECONDS", 0.1):
+            with self.assertRaises(gpu_queue.GpuQueueTimeout):
+                with gpu_queue.slot("gemma4:12b", self.ollama.port, role="test", wait=0.3):
+                    self.fail("took the slot after the limit")
 
     def test_the_worker_refuses_a_cpu_model_request_without_cpu_placement(self):
         from local_ai_harness.paths import module_command
         from local_ai_harness.providers.transports import run_bounded
         self.ollama.tags = [{"name": "gemma3:1b", "digest": gpu_queue_digest("gemma3:1b")}]
-        payload = json.dumps({"model": "gemma3:1b", "prompt": "x", "options": {}}).encode()
+        payload = json.dumps({"model": "gemma3:1b", "prompt": "x", "options": {},
+                              "keep_alive": gpu_queue.KEEP_ALIVE}).encode()
         code, output = run_bounded(module_command("local_ai_harness.providers.transports", str(self.ollama.port),
                                                   "gemma3:1b"), payload, 30, 4096)
         self.assertEqual((code, json.loads(output)), ("0", {"failure": "placement_mismatch"}))
