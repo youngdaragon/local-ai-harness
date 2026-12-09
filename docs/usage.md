@@ -63,7 +63,7 @@ $env:HARNESS_OPENCODE_PERMISSIONS = "1"; python -m unittest tests.integration.te
 
 ### Copilot CLI·Grok Build·Antigravity 권한
 
-저장소에서 연 Copilot CLI와 Grok Build는 저장소 훅([`.github/hooks/harness-tool-gate.json`](../.github/hooks/harness-tool-gate.json), [`.grok/hooks/harness-tool-gate.json`](../.grok/hooks/harness-tool-gate.json))으로 모든 도구 호출을 실행 전에 [`tool_gate.py`](../local_ai_harness/tool_gate.py)에 보냅니다. 게이트는 기본 거부입니다. 저장소 안 읽기·목록·파일 이름 검색, 스킬, 사용자 질문, 저장소 루트에서 실행하는 `python harness.py …`만 통과시킵니다. 저장소 밖 경로, `.env`·`.env.*`(`.env.example` 제외), `.runs`, 편집·작성, 내용 검색(`grep`), 다른 셸 명령과 명령 연결·치환·리디렉션, 웹, 하위 에이전트, MCP, 알 수 없는 도구는 거부합니다. 링크는 대상 경로로 판정합니다. 게이트는 허용을 부여하지 않으므로 통과한 호출도 각 CLI의 승인 절차를 거칩니다.
+저장소에서 연 Copilot CLI와 Grok Build는 저장소 훅([`.github/hooks/harness-tool-gate.json`](../.github/hooks/harness-tool-gate.json), [`.grok/hooks/harness-tool-gate.json`](../.grok/hooks/harness-tool-gate.json))으로 모든 도구 호출을 실행 전에 [`tool_gate.py`](../local_ai_harness/tool_gate.py)에 보냅니다. 게이트는 기본 거부입니다. 저장소 안 파일 읽기·폴더 목록, 스킬, 사용자 질문, 저장소 루트에서 실행하는 `python harness.py …`만 통과시킵니다. 저장소 밖 경로, `*.env`·`*.env.*` 이름(`*.env.example` 제외), `.runs`, 편집·작성, 검색(`grep`·`glob`), 다른 셸 명령과 명령 연결·치환·리디렉션, 웹, 하위 에이전트, MCP, 알 수 없는 도구는 거부합니다. 링크는 대상 경로로 판정합니다. 게이트는 허용을 부여하지 않으므로 통과한 호출도 각 CLI의 승인 절차를 거칩니다.
 
 | 도구 | 통제 | 근거와 조건 |
 |---|---|---|
@@ -71,7 +71,7 @@ $env:HARNESS_OPENCODE_PERMISSIONS = "1"; python -m unittest tests.integration.te
 | Grok Build 1.0.106 | 저장소 훅 | 프로젝트 규칙은 거부가 허용보다 우선해 "저장소 밖 거부"를 표현할 수 없으므로 `PreToolUse` 훅(`failClosed`)을 사용합니다. 훅이 실패하거나 시간 초과되면 거부합니다. [Grok Build 권한](https://docs.grok.com/build/features/permissions) |
 | Antigravity CLI(`agy`) 1.5.27 | **권한 통제 불가** | 저장소 단위 권한 파일이 문서에 없습니다. `.agents/hooks.json` 훅은 신뢰 조건과 실패 시 동작이 문서에 없고, 모델 없이 도구 호출을 재생할 방법이 없어 검증하지 못했습니다. 이 저장소에서 Antigravity로 파일 작업을 하지 마세요. [Antigravity CLI 권한](https://antigravity.google/docs/cli/permissions) |
 
-**두 훅 모두 폴더를 신뢰해야 동작합니다.** Copilot 대화형 세션은 신뢰하지 않으면 종료되지만, `copilot -p`는 `--trust-folder` 없이 경고만 출력하고 훅 없이 실행합니다. Grok은 `--trust` 또는 `/hooks-trust`로 신뢰하기 전까지 대화형·비대화형 모두 훅을 건너뜁니다. 설치본으로 이를 확인했습니다. 이 통제는 앱 수준이며 OS 경계가 아닙니다. 허용된 하네스 명령은 인자로 받은 경로를 읽습니다.
+**두 훅 모두 폴더를 신뢰해야 동작합니다.** 신뢰하지 않은 폴더에서 `copilot -p`(`--trust-folder` 없음)와 `grok -p`(`--trust` 없음)가 훅 없이 도구를 실행하는 것을 설치본으로 확인했습니다. 대화형 Copilot은 신뢰하지 않으면 종료되고, 대화형 Grok은 `/hooks-trust`로 신뢰하기 전까지 훅을 건너뜁니다(각 CLI 문서 기준). 이 통제는 앱 수준이며 OS 경계가 아닙니다. 허용된 하네스 명령은 인자로 받은 경로를 직접 읽고 `--job` 파일이나 `.runs/`에 기록하며, 게이트는 그 경로를 제한하지 않습니다.
 
 `run --free-config`와 `dispatch --reviewers`의 사용자 어댑터는 임시 작업 디렉터리에서 실행되므로 위 훅이 적용되지 않습니다. 어댑터가 호출하는 CLI의 도구 권한은 어댑터 인자가 정하며 하네스가 통제하지 않습니다.
 

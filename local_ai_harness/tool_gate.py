@@ -27,7 +27,8 @@ PASSIVE = {
 }
 # Any character that could chain, substitute, redirect or expand in PowerShell, cmd or sh
 # is missing from this set, so an allowed command runs harness.py and nothing else.
-HARNESS_COMMAND = re.compile(r"python harness\.py(?: [A-Za-z0-9 _\-./\\:=,+*?'\"]*)?")
+# Letters and digits of any script stay allowed for prompts such as design-guidance.
+HARNESS_COMMAND = re.compile(r"python harness\.py(?: [\w \-./\\:=,+*?'\"]*)?")
 
 
 def _target(path, cwd, root):
@@ -37,8 +38,9 @@ def _target(path, cwd, root):
     candidate = Path(os.path.expanduser(path))
     if not candidate.is_absolute():
         candidate = Path(cwd) / candidate
-    base = os.path.normcase(os.path.realpath(root))
-    resolved = os.path.normcase(os.path.realpath(candidate))
+    # realpath spells existing folders as stored, so a folder differing only in case is outside.
+    base = os.path.realpath(root)
+    resolved = os.path.realpath(candidate)
     try:
         if os.path.commonpath([base, resolved]) != base:
             return None
@@ -46,8 +48,8 @@ def _target(path, cwd, root):
         return None
     for part in Path(os.path.relpath(resolved, base)).parts:
         name = part.rstrip(". ").casefold()
-        if ":" in part or name == ".runs" or name == ".env" or (
-                name.startswith(".env.") and name != ".env.example"):
+        if ":" in part or name == ".runs" or (
+                (name.endswith(".env") or ".env." in name) and not name.endswith(".env.example")):
             return None
     return resolved
 
@@ -62,18 +64,11 @@ def decide(cli, tool, args, cwd, root=ROOT):
         if _target(args.get(READS[cli][tool]), cwd, root) is None:
             return "path is outside the repository or holds secrets"
         return None
-    if cli == "copilot" and tool == "glob":
-        pattern = args.get("pattern")
-        if (not isinstance(pattern, str) or not pattern or ".." in pattern.replace("\\", "/").split("/")
-                or pattern.startswith(("/", "\\", "~")) or ":" in pattern
-                or _target(args.get("path", "."), cwd, root) is None):
-            return "glob is outside the repository or holds secrets"
-        return None
     if tool in SHELLS[cli]:
         command = args.get("command")
         if not isinstance(command, str) or not HARNESS_COMMAND.fullmatch(command.strip()):
             return "only plain `python harness.py` commands may run"
-        if os.path.normcase(os.path.realpath(cwd)) != os.path.normcase(os.path.realpath(root)):
+        if os.path.realpath(cwd) != os.path.realpath(root):
             return "harness commands run only from the repository root"
         return None
     return f"tool {tool!r} is not allowed"

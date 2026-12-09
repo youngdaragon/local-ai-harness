@@ -28,7 +28,7 @@ python harness.py --help
 
 로그 한 건을 확인하려면 `python harness.py run --request-id ID --log FILE`을 실행하세요. 결과는 JSON으로 반환합니다. 종료 코드 `0`은 완료, `2`는 검토 필요, `1`은 오류입니다. 실행 기록과 입력 원문은 기본적으로 `.runs/`에 저장됩니다.
 
-저장소에서 연 OpenCode는 [권한 기본값](docs/usage.md#opencode-권한-기본값)으로 저장소 밖 접근·편집·임의 셸을 거부합니다(앱 수준 경계, OS 경계 아님). Copilot CLI와 Grok Build는 폴더를 신뢰하면 [저장소 훅](docs/usage.md#copilot-cligrok-buildantigravity-권한)으로 같은 기본값을 적용합니다. Antigravity는 권한을 통제할 수 없습니다.
+저장소에서 연 OpenCode는 [권한 기본값](docs/usage.md#opencode-권한-기본값)으로 저장소 밖 접근·편집·임의 셸을 거부합니다(앱 수준 경계, OS 경계 아님). Copilot CLI와 Grok Build는 [저장소 훅](docs/usage.md#copilot-cligrok-buildantigravity-권한)으로 같은 기본값을 적용합니다(폴더 신뢰 필요, Copilot은 훅 시간 초과 시 미적용). Antigravity는 권한을 통제할 수 없습니다.
 
 [업무별 실행 예시와 선택 기능 설정](docs/usage.md) · [문서 작업의 핸드오프와 회신 형식](docs/dispatch-plan.md#문서-작업-인계와-회신)
 

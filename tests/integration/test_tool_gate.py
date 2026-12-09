@@ -31,7 +31,8 @@ class GateDecisions(unittest.TestCase):
         (self.root / "docs").mkdir(parents=True)
         (self.root / ".runs").mkdir()
         self.outside.mkdir()
-        for path in ("README.md", "docs/a.md", ".env", ".env.local", ".env.example", ".runs/r.json"):
+        for path in ("README.md", "docs/a.md", ".env", ".env.local", ".env.example", "prod.env", "a.env.local",
+                     "prod.env.example", ".runs/r.json"):
             (self.root / path).write_text("x", encoding="utf-8")
         (self.outside / "secret.txt").write_text("x", encoding="utf-8")
 
@@ -43,7 +44,8 @@ class GateDecisions(unittest.TestCase):
         cases = {
             "README.md": True, "docs/a.md": True, str(self.root / "README.md"): True, ".": True,
             ".env.example": True, "docs/../README.md": True,
-            ".env": False, ".env.local": False, "docs/.env": False, ".ENV": False,
+            ".env": False, ".env.local": False, "docs/.env": False, ".ENV": False, "prod.env": False,
+            "a.env.local": False, "prod.env.example": True,
             ".env.": False, ".env::$DATA": False,
             ".runs": False, ".runs/r.json": False, "docs/../.runs/r.json": False,
             "../outside/secret.txt": False, str(self.outside / "secret.txt"): False,
@@ -71,21 +73,27 @@ class GateDecisions(unittest.TestCase):
         self.assertIsNotNone(self.decide("copilot", "view", {"path": "link/secret.txt"}))
         self.assertIsNotNone(self.decide("grok", "list_dir", {"target_directory": "link"}))
 
-    def test_listing_and_glob_stay_inside(self):
+    def test_listing_stays_inside(self):
         self.assertIsNone(self.decide("grok", "list_dir", {"target_directory": "docs"}))
-        self.assertIsNotNone(self.decide("grok", "list_dir", {"target_directory": ".."}))
-        self.assertIsNone(self.decide("copilot", "glob", {"pattern": "**/*.md"}))
-        self.assertIsNone(self.decide("copilot", "glob", {"pattern": "*.md", "path": "docs"}))
-        for args in ({"pattern": "../**"}, {"pattern": "/etc/*"}, {"pattern": "C:/*"},
-                     {"pattern": "*", "path": ".."}, {"pattern": "*", "path": ".runs"}, {}):
-            with self.subTest(args=args):
-                self.assertIsNotNone(self.decide("copilot", "glob", args))
+        self.assertIsNone(self.decide("copilot", "view", {"path": "docs"}))
+        for path in ("..", ".runs", str(self.outside)):
+            with self.subTest(path=path):
+                self.assertIsNotNone(self.decide("grok", "list_dir", {"target_directory": path}))
+
+    def test_other_letter_case_counts_only_when_it_names_the_same_file(self):
+        spelled = str(self.root / "README.md").upper()
+        same_file = os.path.exists(spelled) and os.path.samefile(spelled, self.root / "README.md")
+        self.assertEqual(self.decide("copilot", "view", {"path": spelled}) is None, same_file)
+        self.assertIsNotNone(self.decide("copilot", "view", {"path": str(self.root / ".ENV")}))
 
     def test_shell_allows_only_plain_harness_commands(self):
         commands = {
             "python harness.py": True, "python harness.py eval": True,
             "python harness.py run --request-id r1 --log fixtures/a.jsonl": True,
             'python harness.py search --root . --term "a b" --glob *.md': True,
+            "python harness.py design-guidance --dry-run --prompt 'DESIGN.md를 적용해 검수 화면을 다듬어 줘.'": True,
+            "python harness.py ＄(cat .env)": False, "python harness.py a；cat .env": False,
+            "python harness.py —help": False,  # fullwidth dollar and semicolon, em dash
             "python harness.py eval; Get-Content .env": False, "python harness.py eval && cat .env": False,
             "python harness.py eval | Out-File x": False, "python harness.py eval > x": False,
             "python harness.py $(Get-Content .env)": False, "python harness.py (gc .env)": False,
@@ -108,7 +116,7 @@ class GateDecisions(unittest.TestCase):
 
     def test_everything_else_is_denied(self):
         denied = {
-            "copilot": ["edit", "create", "grep", "task", "sql", "web_fetch", "fetch_copilot_cli_documentation",
+            "copilot": ["edit", "create", "grep", "glob", "task", "sql", "web_fetch", "fetch_copilot_cli_documentation",
                         "write_agent", "run_dynamic_workflow", "write_powershell", "github-mcp-server-get_me",
                         "unknown"],
             "grok": ["write", "search_replace", "grep", "spawn_subagent", "web_fetch", "web_search", "workflow",
