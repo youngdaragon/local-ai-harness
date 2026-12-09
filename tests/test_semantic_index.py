@@ -166,16 +166,45 @@ class SemanticIndex(unittest.TestCase):
 
     def test_a_folder_that_cannot_be_listed_stops_the_run_and_keeps_the_index(self):
         semantic_index.build(self.root, records=self.records)
-        walk = os.walk
+        calls = len(self.ollama.calls)
 
         def failing(top, onerror=None, **options):
-            yield from walk(top, onerror=onerror, **options)
             onerror(PermissionError("denied"))
-        with patch.object(semantic_index.os, "walk", failing):
+            yield str(top), [], ["ops.md"]
+        with patch.object(semantic_index.os, "walk", failing), patch.object(Path, "read_bytes") as read:
             result = semantic_index.build(self.root, records=self.records)
         self.assertEqual((result.exit_code, result.payload["failure"]), (1, "walk_failed"))
+        self.assertEqual((read.call_count, len(self.ollama.calls)), (0, calls))
         found = semantic_index.search(self.root, "refund invoice", records=self.records)
         self.assertEqual(found.payload["results"][0]["path"], "docs/billing.md")
+
+    def test_a_file_whose_details_cannot_be_read_is_skipped_and_the_run_goes_on(self):
+        checked = Path.is_symlink
+
+        def failing(path):
+            if path.name == "ops.md":
+                raise PermissionError("denied")
+            return checked(path)
+        with patch.object(Path, "is_symlink", failing):
+            result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((result.exit_code, result.payload["skipped"]["ops.md"]), (0, "unreadable"))
+        self.assertEqual(result.payload["indexed"], ["docs/billing.md"])
+
+    @unittest.skipUnless(os.name == "nt", "directory junctions are a Windows feature")
+    def test_a_junction_into_a_skipped_folder_inside_the_root_is_not_followed(self):
+        import _winapi
+        hidden = self.root / ".git" / "hooks"
+        hidden.mkdir(parents=True)
+        (hidden / "notes.md").write_bytes(b"refund invoice hidden" + bytes([10]))
+        _winapi.CreateJunction(str(hidden), str(self.root / "hooks"))
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertNotIn("hooks/notes.md", result.payload["indexed"])
+
+    def test_a_root_below_a_record_or_git_folder_is_refused(self):
+        inner = self.root / ".git" / "info"
+        inner.mkdir(parents=True)
+        result = semantic_index.build(inner, records=self.records)
+        self.assertEqual((result.exit_code, result.payload["error"]), (1, "invalid_root"))
 
     def test_vectors_that_are_not_finite_or_differ_in_size_are_refused(self):
         self.ollama.reply = lambda path, body: {"model": body["model"],
@@ -192,6 +221,31 @@ class SemanticIndex(unittest.TestCase):
         self.ollama.reply = lambda path, body: {"model": body["model"], "embeddings": [[1.0, 0.0]] * len(body["input"])}
         result = semantic_index.build(self.root, records=self.records)
         self.assertEqual((result.exit_code, result.payload["failure"]), (1, "dimension_mismatch"))
+
+    def test_values_outside_the_float32_range_are_refused(self):
+        for value in (1e100, 10 ** 400):
+            self.ollama.reply = lambda path, body, value=value: {"model": body["model"],
+                                                                  "embeddings": [[value]] * len(body["input"])}
+            result = semantic_index.build(self.root, records=self.records)
+            self.assertEqual((result.exit_code, result.payload["failure"]), (1, "invalid_output"))
+
+    def test_stored_vectors_of_another_size_fail_the_search(self):
+        semantic_index.build(self.root, records=self.records)
+        path = next((self.records / "index").glob("*.json"))
+        index = json.loads(path.read_text(encoding="utf-8"))
+        index["files"]["ops.md"]["chunks"][0]["vector"] = semantic_index._pack([1.0])
+        path.write_text(json.dumps(index), encoding="utf-8")
+        result = semantic_index.search(self.root, "refund", records=self.records)
+        self.assertEqual((result.exit_code, result.payload["failure"]), (1, "invalid_index"))
+
+    def test_an_index_without_a_vector_size_is_rebuilt(self):
+        semantic_index.build(self.root, records=self.records)
+        path = next((self.records / "index").glob("*.json"))
+        index = json.loads(path.read_text(encoding="utf-8"))
+        del index["dimension"]
+        path.write_text(json.dumps(index), encoding="utf-8")
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual(sorted(result.payload["indexed"]), ["docs/billing.md", "ops.md"])
 
     def test_lines_end_only_at_newlines(self):
         pieces = list(semantic_index.chunks("one\x0btwo\rthree\nfour\n"))

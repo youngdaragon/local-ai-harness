@@ -31,6 +31,8 @@ BATCH = 16
 TOP_K = 5
 FILE_LIMIT = 256 * 1024
 CALL_TIMEOUT = 120
+# Vectors are stored as float32; a larger value (or NaN, which fails every comparison) would not survive.
+FLOAT32_MAX = 3.4e38
 QUERY_PREFIX = "Instruct: Given a question, retrieve the passages of the repository that answer it\nQuery: "
 SKIP_DIRS = {".git", ".runs", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
@@ -49,44 +51,55 @@ def _skipped(name):
     return name in SKIP_DIRS or secret_env or name in SECRET_NAMES or name.endswith(SECRET_SUFFIXES)
 
 
-def _scan(root, records):
-    """Return (texts, skipped, walk failed) for the files under `root` the index may read.
+class _WalkFailed(Exception):
+    pass
 
-    Folders and files whose real path leaves `root` (junctions, links) or falls in `records` are left out.
+
+def _raise(error):
+    raise _WalkFailed from error
+
+
+def _scan(root, records):
+    """Yield (relative path, text or None, reason or None) for the files under `root` the index may read.
+
+    A folder or file is left out when its real path leaves `root` (junctions, links), falls in `records`,
+    or passes through a skipped or secret name. A folder that cannot be listed raises _WalkFailed at once.
     """
     base, kept_out = os.path.realpath(root), os.path.realpath(records)
-    texts, skipped, errors = {}, {}, []
 
     def allowed(path):
         real = os.path.realpath(path)
-        return _inside(base, real) is not None and _inside(kept_out, real) is None
+        inside = _inside(base, real)
+        return (inside is not None and _inside(kept_out, real) is None
+                and not any(_skipped(part) for part in Path(inside).parts))
 
-    for directory, folders, names in os.walk(root, onerror=errors.append):
+    for directory, folders, names in os.walk(root, onerror=_raise):
         folders[:] = sorted(folder for folder in folders
-                            if _name(folder) not in SKIP_DIRS and allowed(os.path.join(directory, folder)))
+                            if not _skipped(folder) and allowed(os.path.join(directory, folder)))
         for name in sorted(names):
             path = Path(directory) / name
-            if _skipped(name) or path.is_symlink() or not allowed(path):
-                continue
             relative = path.relative_to(root).as_posix()
+            if _skipped(name):
+                continue
             try:
+                if path.is_symlink() or not allowed(path):
+                    continue
                 if path.stat().st_size > FILE_LIMIT:
-                    skipped[relative] = "too_large"
+                    yield relative, None, "too_large"
                     continue
                 data = path.read_bytes()
             except OSError:
-                skipped[relative] = "unreadable"
+                yield relative, None, "unreadable"
                 continue
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError:
-                skipped[relative] = "not_utf8"
+                yield relative, None, "not_utf8"
                 continue
             if "\x00" in text:
-                skipped[relative] = "binary"
+                yield relative, None, "binary"
             elif text.strip():
-                texts[relative] = text
-    return texts, skipped, bool(errors)
+                yield relative, text, None
 
 
 def chunks(text):
@@ -132,7 +145,7 @@ def embed(texts, *, port=None, timeout=CALL_TIMEOUT):
         vectors = reply["generation"]["embeddings"]
         if (reply["generation"].get("model") != MODEL or not isinstance(vectors, list) or len(vectors) != len(texts)
                 or not all(isinstance(v, list) and v and len(v) == len(vectors[0])
-                           and all(type(x) in (int, float) and math.isfinite(x) for x in v) for v in vectors)):
+                           and all(type(x) in (int, float) and abs(x) <= FLOAT32_MAX for x in v) for v in vectors)):
             return None, "invalid_output"
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None, "invalid_output"
@@ -149,12 +162,9 @@ def _unpack(text):
     return values
 
 
-def _real(root):
-    return os.path.normcase(os.path.realpath(root))
-
-
 def _index_path(root, records):
-    key = sha256(_real(root).encode()).hexdigest()[:16]
+    # realpath spells an existing folder as stored, so letter case alone never merges two roots.
+    key = sha256(os.path.realpath(root).encode()).hexdigest()[:16]
     return Path(records) / "index" / f"{key}.json"
 
 
@@ -163,9 +173,10 @@ def _load(root, records):
         index = json.loads(_index_path(root, records).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(index, dict) or index.get("model") != MODEL or not isinstance(index.get("root"), str):
+    if (not isinstance(index, dict) or index.get("model") != MODEL or type(index.get("dimension")) is not int
+            or index.get("root") != os.path.realpath(root)):
         return None
-    return index if os.path.normcase(index["root"]) == _real(root) else None
+    return index
 
 
 def _write(path, index):
@@ -184,7 +195,7 @@ def build(root, *, records=ROOT / ".runs"):
     """Index `root`, embedding only files whose content changed since the last run."""
     started = monotonic()
     root = Path(root)
-    if not root.is_dir() or _name(root.resolve().name) in {".git", ".runs"}:
+    if not root.is_dir() or any(_name(part) in {".git", ".runs"} for part in root.resolve().parts):
         return RunResult(1, {"error": "invalid_root"})
 
     def failed(failure, **more):
@@ -193,37 +204,37 @@ def build(root, *, records=ROOT / ".runs"):
                              "elapsed_ms": round((monotonic() - started) * 1000)})
 
     calls = 0
-    texts, skipped, walk_failed = _scan(root, records)
-    if walk_failed:
-        return failed("walk_failed")
     index = _load(root, records) or {}
     previous, dimension = index.get("files", {}), index.get("dimension")
-    files, indexed = {}, []
-    for name in sorted(set(texts) | {name for name, reason in skipped.items() if reason == "unreadable"}):
-        if name not in texts:
-            if name in previous:
+    files, indexed, skipped = {}, [], {}
+    try:
+        for name, text, reason in _scan(root, records):
+            if reason:
+                skipped[name] = reason
+                if reason == "unreadable" and name in previous:
+                    files[name] = previous[name]
+                continue
+            digest = sha256(text.encode()).hexdigest()
+            if previous.get(name, {}).get("sha256") == digest:
                 files[name] = previous[name]
-            continue
-        text = texts[name]
-        digest = sha256(text.encode()).hexdigest()
-        if previous.get(name, {}).get("sha256") == digest:
-            files[name] = previous[name]
-            continue
-        pieces = list(chunks(text))
-        vectors = []
-        for offset in range(0, len(pieces), BATCH):
-            batch, failure = embed([piece[2] for piece in pieces[offset:offset + BATCH]])
-            calls += 1
-            if failure:
-                return failed(failure, file=name)
-            if dimension is not None and len(batch[0]) != dimension:
-                return failed("dimension_mismatch", file=name)
-            dimension = len(batch[0])
-            vectors += batch
-        files[name] = {"sha256": digest, "chunks": [
-            {"start_line": first, "end_line": last, "text": piece, "vector": _pack(vector)}
-            for (first, last, piece), vector in zip(pieces, vectors)]}
-        indexed.append(name)
+                continue
+            pieces = list(chunks(text))
+            vectors = []
+            for offset in range(0, len(pieces), BATCH):
+                batch, failure = embed([piece[2] for piece in pieces[offset:offset + BATCH]])
+                calls += 1
+                if failure:
+                    return failed(failure, file=name)
+                if dimension is not None and len(batch[0]) != dimension:
+                    return failed("dimension_mismatch", file=name)
+                dimension = len(batch[0])
+                vectors += batch
+            files[name] = {"sha256": digest, "chunks": [
+                {"start_line": first, "end_line": last, "text": piece, "vector": _pack(vector)}
+                for (first, last, piece), vector in zip(pieces, vectors)]}
+            indexed.append(name)
+    except _WalkFailed:
+        return failed("walk_failed")
     removed = sorted(set(previous) - set(files))
     _write(_index_path(root, records),
            {"model": MODEL, "root": os.path.realpath(root), "dimension": dimension, "files": files})
@@ -249,8 +260,14 @@ def search(root, query, *, records=ROOT / ".runs", top=TOP_K):
     vectors, failure = embed([QUERY_PREFIX + query])
     if failure:
         return RunResult(1, {"failure": failure, "model_calls": 1})
-    scored = [(_cosine(vectors[0], _unpack(chunk["vector"])), name, chunk)
-              for name, entry in index["files"].items() for chunk in entry["chunks"]]
+    try:
+        stored = [(_unpack(chunk["vector"]), name, chunk)
+                  for name, entry in index["files"].items() for chunk in entry["chunks"]]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return RunResult(1, {"failure": "invalid_index", "model_calls": 1})
+    if any(len(vector) != index["dimension"] for vector, _, _ in stored):
+        return RunResult(1, {"failure": "invalid_index", "model_calls": 1})
+    scored = [(_cosine(vectors[0], vector), name, chunk) for vector, name, chunk in stored]
     scored.sort(key=lambda item: -item[0])
     return RunResult(0, {"results": [{"path": name, "start_line": chunk["start_line"], "end_line": chunk["end_line"],
                                       "score": round(score, 4), "text": chunk["text"]}
