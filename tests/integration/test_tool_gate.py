@@ -80,6 +80,15 @@ class GateDecisions(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIsNotNone(self.decide("grok", "list_dir", {"target_directory": path}))
 
+    def test_containment_compares_letters_exactly(self):
+        base = os.path.join(os.sep, "work", "repo")
+        self.assertEqual(tool_gate._inside(base, base), ".")
+        self.assertEqual(tool_gate._inside(base, os.path.join(base, "a", "b.md")), os.path.join("a", "b.md"))
+        for other in (os.path.join(os.sep, "work", "REPO", "x"), os.path.join(os.sep, "work", "repo2", "x"),
+                      os.path.join(os.sep, "work")):
+            with self.subTest(other=other):
+                self.assertIsNone(tool_gate._inside(base, other))
+
     def test_other_letter_case_counts_only_when_it_names_the_same_file(self):
         spelled = str(self.root / "README.md").upper()
         same_file = os.path.exists(spelled) and os.path.samefile(spelled, self.root / "README.md")

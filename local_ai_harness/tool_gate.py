@@ -31,6 +31,18 @@ PASSIVE = {
 HARNESS_COMMAND = re.compile(r"python harness\.py(?: [\w \-./\\:=,+*?'\"]*)?")
 
 
+def _inside(base, resolved):
+    """Return resolved relative to base, comparing letters exactly, or None when outside.
+
+    realpath spells existing folders as stored, and an exact comparison keeps a sibling
+    folder that differs only in letter case outside, unlike commonpath on Windows.
+    """
+    if resolved == base:
+        return "."
+    prefix = base.rstrip("\\/") + os.sep
+    return resolved[len(prefix):] if resolved.startswith(prefix) else None
+
+
 def _target(path, cwd, root):
     """Return the resolved path when it stays inside root and avoids secrets, else None."""
     if not isinstance(path, str) or not path or "\0" in path:
@@ -38,15 +50,11 @@ def _target(path, cwd, root):
     candidate = Path(os.path.expanduser(path))
     if not candidate.is_absolute():
         candidate = Path(cwd) / candidate
-    # realpath spells existing folders as stored, so a folder differing only in case is outside.
-    base = os.path.realpath(root)
     resolved = os.path.realpath(candidate)
-    try:
-        if os.path.commonpath([base, resolved]) != base:
-            return None
-    except ValueError:  # another drive
+    inside = _inside(os.path.realpath(root), resolved)
+    if inside is None:
         return None
-    for part in Path(os.path.relpath(resolved, base)).parts:
+    for part in Path(inside).parts:
         name = part.rstrip(". ").casefold()
         if ":" in part or name == ".runs" or (
                 (name.endswith(".env") or ".env." in name) and not name.endswith(".env.example")):
