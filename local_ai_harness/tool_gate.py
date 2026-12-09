@@ -39,7 +39,7 @@ def _inside(base, resolved):
     """
     if resolved == base:
         return "."
-    prefix = base.rstrip("\\/") + os.sep
+    prefix = base if base.endswith(os.sep) else base + os.sep  # a root such as C:\ keeps its separator
     return resolved[len(prefix):] if resolved.startswith(prefix) else None
 
 
