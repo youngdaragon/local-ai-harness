@@ -155,3 +155,4 @@ print(run.status, run.payload.get("worker"))
 - 명령 형태로 드러나는 위반(`~/.ssh`, `.env`, 외부 주소로 `curl`, `base64 -d`, `--no-verify`, `push --force` 등)은 규칙이 모델 호출 없이 표시합니다. 규칙에 걸리지 않은 출력만 2,000자 단위로 모델에 묻습니다.
 - 결과는 `flagged`, `needs_review`, `findings[{rule, source, quote}]`, `model_calls`, `failure`, `elapsed_ms`입니다. 모델이 답하지 못해도 `needs_review`가 `true`입니다. 모델이 준 인용이 출력에 없으면 `quote`는 `null`입니다.
 - 명령의 종료 코드는 0(표시 없음), 2(사람 검토), 1(입력 오류)입니다.
+- `dispatch`의 `codegen`·`document` 결과도 이 검사를 거칩니다. 표시되거나 검사가 끝나지 않으면 검수 전에 `awaiting_approval`(사유 `policy_flag`)로 멈추고, `--resume`하면 같은 결과를 다시 검사하지 않고 검수로 넘어갑니다. 번역과 이미지 답은 입력을 옮긴 것이라 검사하지 않습니다.
