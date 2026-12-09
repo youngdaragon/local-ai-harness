@@ -9,6 +9,7 @@ from time import monotonic
 
 from local_ai_harness.dispatch import task_runner as dispatch_tasks
 from local_ai_harness import log_analysis
+from local_ai_harness.guards import policy_screen
 from local_ai_harness.log_analysis import INPUT_BYTES, read_local, result, scan, valid_free_config
 from local_ai_harness.paths import module_command
 from local_ai_harness.providers.observation import ERROR_KINDS, review_observation
@@ -238,6 +239,10 @@ def review(config, packet):
     return entry
 
 
+# Worker outputs that propose actions or claims of their own. Translations and image answers restate the input.
+POLICY_SCREENED = ("codegen", "document")
+
+
 def run_job(path, job, reviewers, resume, retry, use_jev):
     if job["status"] == "approved" or job["reason"] in (
             "interrupted_review", "revision_limit", "unchanged_artifact", "log_rules_final"):
@@ -309,6 +314,14 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 after = (job["worker"]["exit"], job["worker"]["artifact"].get("needs_review"))
                 if before == after:
                     job.update(status="awaiting_approval", reason="unchanged_artifact")
+                    break
+            if task in POLICY_SCREENED and isinstance(current_result, str):
+                # A mark, or a screen that cannot finish, goes to a person instead of the revision loop.
+                # Resuming after that review goes on to the reviewers without screening the same result again.
+                marks = policy_screen.screen(current_result, port=OLLAMA_PORT)
+                job["worker"]["policy_screen"] = marks
+                if marks["needs_review"]:
+                    job.update(status="awaiting_approval", reason="policy_flag")
                     break
             write_job(path, job)
 
