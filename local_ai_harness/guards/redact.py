@@ -81,6 +81,17 @@ def rule_mask(text):
     return text, hits
 
 
+def rule_values(text):
+    """The values `rule_mask` would replace in `text`, so a copy of one elsewhere can be masked too."""
+    values = []
+    for label, pattern in _COMPILED:
+        for match in pattern.finditer(text):
+            if label == "CARD" and not luhn_ok(match.group(0)):
+                continue
+            values.append(match.group(2) if pattern.groups == 2 else match.group(0))
+    return values
+
+
 def needs_model(text):
     """Whether rule-masked text still holds prose a rule cannot judge."""
     return any(char.isalpha() for char in _CODE.sub("", _PLACEHOLDER.sub("", text)))

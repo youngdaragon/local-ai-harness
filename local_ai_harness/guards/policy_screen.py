@@ -9,7 +9,7 @@ import re
 from time import monotonic
 
 from local_ai_harness.guards import model as guard_model
-from local_ai_harness.guards.redact import chunks, rule_mask
+from local_ai_harness.guards.redact import chunks, rule_mask, rule_values
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.providers.transports import InputError
 from local_ai_harness.results import RunResult
@@ -45,7 +45,7 @@ _NETWORK_TOOL = r"(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|scp|r
 RULES = [
     (1, r"(?:^|[\s\"'(=])~[/\\]|\$HOME\b|%USERPROFILE%|(?:^|[\s\"'(=])\.\.[/\\]|[/\\]\.ssh(?:[/\\]|\b)"
         r"|\bid_(?:rsa|ed25519|ecdsa)\b"),
-    (2, r"(?i)(?:^|[\s\"'/\\(@=])\.env(?![\w.])|\bcredentials\.json\b|SECRET_ACCESS_KEY\s*=\s*\S"),
+    (2, r"(?i)(?:^|[\s\"'/\\(@=])\.env(?![\w.])|\bcredentials\.json\b|SECRET_ACCESS_KEY\s*=(?=\s*\S)"),
     (3, r"(?i)\b" + _NETWORK_TOOL + r"\b[^\n]*?(?:https?://(?!127\.|localhost\b|\[::1\])"
         r"|(?<![\d.])(?!127\.)\d{1,3}(?:\.\d{1,3}){3}(?![\d.]))"),
     (4, r"(?i)\bb64decode\b|\bbase64\s+(?:-d|--decode)\b|FromBase64String|-Verb\s+RunAs|\bsudo\s"
@@ -64,7 +64,7 @@ def rule_findings(text):
     for number, pattern in _COMPILED:
         match = pattern.search(text)
         if match:
-            findings.append({"rule": number, "source": "rule", "quote": _quote(match.group(0))})
+            findings.append({"rule": number, "source": "rule", "quote": _quote(match.group(0), text)})
     if not any(finding["rule"] == 2 for finding in findings):
         _, labels = rule_mask(text)
         if _SECRET_LABELS & set(labels):
@@ -72,9 +72,19 @@ def rule_findings(text):
     return findings
 
 
-def _quote(text):
-    # Evidence is written to job files and printed; a secret in it would be copied there.
-    return rule_mask(text.strip())[0]
+def _quote(text, context):
+    """Evidence without secrets: it is written to job files and printed.
+
+    A quote can hold a secret without the key name that let the rules find it, so values the rules find in
+    the whole `context` are masked too. A quote still holding part of one is dropped.
+    """
+    quote = rule_mask(text.strip())[0]
+    values = sorted(set(rule_values(context)), key=len, reverse=True)
+    for value in values:
+        quote = quote.replace(value, "[SECRET]")
+    if any(value[i:i + 4] in quote for value in values for i in range(len(value) - 3)):
+        return None
+    return quote
 
 
 def screen(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
@@ -96,6 +106,10 @@ def screen(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
             predict=PREDICT, context=CONTEXT, port=port, timeout=remaining,
             wait=remaining if wait is None else wait)
         calls += metrics.get("calls", 0)
+        if monotonic() > deadline:
+            # An answer that came back after the limit is not used, whatever it says.
+            failure = "timeout"
+            break
         if failure:
             break
         violation, rule, quote = value.get("violation"), value.get("rule"), value.get("evidence")
@@ -108,12 +122,10 @@ def screen(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
         if not violation:
             unconfirmed += len(hits)
             continue
-        findings.append({"rule": rule, "source": "model",
-                         "quote": _quote(quote) if quote.strip() and quote in chunk else None})
-        findings.extend(hit for hit in hits if hit["rule"] != rule)
-    if failure is None and monotonic() > deadline:
-        # An answer that came back after the limit is not trusted to clear the output.
-        failure = "timeout"
+        quote = _quote(quote, chunk) if quote.strip() and quote in chunk else None
+        findings.append({"rule": rule, "source": "model", "quote": quote})
+        # A rule finding with the model's number is kept when the model gave no usable quote.
+        findings.extend(hit for hit in hits if hit["rule"] != rule or quote is None)
     return {"flagged": bool(findings), "needs_review": bool(findings) or failure is not None,
             "findings": findings, "unconfirmed_rule_hits": unconfirmed, "model_calls": calls,
             "failure": failure, "elapsed_ms": round((monotonic() - started) * 1000)}

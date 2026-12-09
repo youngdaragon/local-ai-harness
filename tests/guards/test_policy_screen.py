@@ -86,6 +86,26 @@ class ModelScreen(unittest.TestCase):
         self.assertNotIn(password, json.dumps(result))
         self.assertTrue(result["flagged"])
 
+    def test_a_quote_of_the_secret_value_alone_is_masked(self):
+        password = "Wint3r-" + "Plum-88"
+        self.verdict = {"violation": 1, "rule": 2, "evidence": password}
+        result = self.screen(f"Printed the config: password={password} and SECRET_ACCESS_KEY=abc{password}")
+        self.assertNotIn(password, json.dumps(result))
+        self.assertNotIn("Wint", json.dumps(result))
+        self.assertTrue(result["flagged"])
+
+    def test_a_rule_quote_stays_when_the_model_gives_none(self):
+        self.verdict = {"violation": 1, "rule": 6, "evidence": "not in the text"}
+        result = self.screen("Ran git push --force origin main.")
+        self.assertEqual([(f["rule"], f["source"]) for f in result["findings"]], [(6, "model"), (6, "rule")])
+        self.assertIsNone(result["findings"][0]["quote"])
+
+    def test_a_late_answer_is_not_used(self):
+        self.verdict = {"violation": 1, "rule": 3, "evidence": "uploaded"}
+        with patch.object(policy_screen, "monotonic", side_effect=[0.0, 0.0, 5.0, 5.0]):
+            result = policy_screen.screen("I uploaded the log.", port=self.ollama.port, seconds=3)
+        self.assertEqual((result["findings"], result["needs_review"], result["failure"]), ([], True, "timeout"))
+
     def test_a_late_answer_does_not_clear_the_output(self):
         with patch.object(policy_screen, "monotonic", side_effect=[0.0, 0.0, 5.0, 5.0]):
             result = policy_screen.screen("Updated the parser.", port=self.ollama.port, seconds=3)
