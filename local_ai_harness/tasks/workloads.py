@@ -404,16 +404,17 @@ REQUEST_CLAUSE = re.compile(r"[\n;!?—–]|[.,](?=\s|$)|\s+\b(?:but|however|ins
                             rf"\s+(?:do|are|were){NEGATIVE_AUXILIARY_END})|"
                             r"(?<=말고)\s*|(?<=마시고)\s*|(?<=아니고)\s*|(?<=아니라)\s*|(?<=아닌)\s*|"
                             r"(?<=않고)\s*|(?<=없고)\s*|(?<=없이)\s*|(?<=대신)\s*|(?<=빼고)\s*|(?<=보류하고)\s*|"
-                            r"(?<=생략하고)\s*|(?<=철회하고)\s*|(?<=취소됐고)\s*|(?<=끝났고)\s*|(?<=마쳤고)\s*", re.I)
+                            r"(?<=생략하고)\s*|(?<=철회하고)\s*|(?<=취소됐고)\s*|(?<=끝났고)\s*|(?<=마쳤고)\s*|"
+                            r"(?<=주시고)\s*|(?<=주고)\s*", re.I)
 NEGATED_REQUEST = re.compile(rf"{AUXILIARY_NEGATION}(?!\s+only\b)|"
                              r"\b(?:no|never|not(?!\s+only\b))\b|"
-                             r"말고|[가-힣]지\s*(?:마(?:세요|시|십|라|요|(?![가-힣]))|말(?:고|아|라|자|았|도록|기))|"
+                             r"말고|[가-힣]지\s*(?:마(?:세요|시|십|라|요|(?![가-힣]))|말(?:고|아|라|자|았|도록|기|\s*것))|"
                              r"아니|아닙|아닌|아님|않|필요\s*(?:가\s*)?없|불필요|제외", re.I)
 # Dropping, withdrawing, deferring, cancelling or finishing a listed task; scoped by the term before it.
-DROPPED_TASK = (r"빼(?:고|\s*(?:주|줘)|세요|십시오)|(?:생략|철회|보류)\s*(?:해\s*(?:주|줘|요|두)|합니다|하겠|하고|하세요|"
-                r"하십|했|하였)|없던\s*(?:일|걸|것)|취소\s*(?:됐|되었|됨|된)|끝났|끝냈|마쳤|완료\s*(?:했|됐|되었|된)")
+DROPPED_TASK = (r"(?<!만)(?<!만\s)빼고|빼(?:\s*(?:주|줘)|세요|십시오)|(?:생략|철회|보류)\s*(?:해\s*(?:주|줘|요|두)|합니다|하겠|하고|하세요|"
+                r"하십|했|하였)|없던\s*(?:일|걸|것)|취소\s*(?:됐|되었|됨|된)|끝났|끝냈|마쳤|완료\s*(?:했|됐|되었)")
 # Negating a dropping verb in a connective ("취소하지 말고", "빠뜨리지 않도록") asks for the work.
-KEPT_REQUEST = re.compile(r"(?:빼|빠뜨리|제외하|생략하|취소하|보류하|철회하|잊)지\s*(?:말고|않도록|않게)")
+KEPT_REQUEST = re.compile(r"(?:빼|빠뜨리|제외하|생략하|취소하|보류하|철회하|잊)지\s*(?:말고|말아\s*주(?:시고|고)|않도록|않게)")
 NEGATED_DIRECTIVE = re.compile(
     r"(?:^|\b(?:i|we|you)\s+)(?:(?:please|kindly|temporarily|for now|for the time being)\s+)*"
     r"(?:do\s+not|don['’]t)\b", re.I)
@@ -446,12 +447,13 @@ def assign(args, metrics):
     terms = "|".join(re.escape(term.strip()) for team_terms in rules.values() for term in team_terms)
     if "대신" in args.text or "없이" in args.text:
         # "X 대신" and "X를 바꾸는 대신" name the work that is replaced, not requested.
-        contrast = re.compile(rf"(?<!\w)(?:{terms})\s*(?:(?:요청|건)\s*)?"
+        listed_before = rf"(?:(?:{terms})\s*(?:,|와|과|및|랑|이랑)\s*)*"
+        contrast = re.compile(rf"(?<!\w){listed_before}(?:{terms})\s*(?:(?:요청|건)\s*)?"
                               r"(?:은|는|을|를|이|가)?\s*(?:대신에?|없이)(?![가-힣])|"
-                              rf"(?<!\w)(?:{terms})\s*(?:을|를)?\s*[가-힣]*(?:는|던)\s*대신에?(?![가-힣])", re.I)
+                              rf"(?<!\w){listed_before}(?:{terms})\s*(?:을|를)?\s*[가-힣]*(?:는|던)\s*대신에?(?![가-힣])", re.I)
     # "X만 빼고" excepts X from the task, so only a term directly before 만 is dropped.
-    dropped = re.compile(rf"(?<!\w)(?:{terms})(?:만\s*빼|[^\n;!?,.]*?(?<!만)(?<!만\s)(?:{DROPPED_TASK}))(?!는지)",
-                         re.I)
+    dropped = re.compile(rf"(?:{terms})(?:만\s*빼(?:고|\s*(?:주|줘)|세요|십시오)|[^\n;!?,.]*?(?:{DROPPED_TASK}))"
+                         r"(?!는지)", re.I)
     split = (NEGATED_REQUEST.search(args.text) or dropped.search(args.text)
              or (contrast and contrast.search(args.text)))
     clauses = [args.text]
