@@ -539,3 +539,29 @@ class GpuSkillRegressions(unittest.TestCase):
             self.assertEqual(marker.read_text(), "previous owner")
         for name in ("local-workloads", "order-payment-reconciliation"):
             self.assertIn("run-with-gpu.ps1", (ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8"))
+
+    def test_shared_runner_fails_clearly_when_the_gpu_wait_limit_passes(self):
+        holder = subprocess.Popen(
+            ["powershell", "-NoProfile", "-Command",
+             "$m = [Threading.Mutex]::new($false, 'Local\\OrcaLocalWorkloadsGPU'); $null = $m.WaitOne(); "
+             "'held'; [Console]::Out.Flush(); $null = [Console]::In.ReadLine(); $m.ReleaseMutex()"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            with TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / ".runs").mkdir()
+                task = root / "harness.py"
+                task.write_text("print('ran')\n", encoding="utf-8")
+                runner = ROOT / "skills/run-with-gpu.ps1"
+                process = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     f"& '{runner}' -ScriptPath '{task}' -TaskArgs @('run'); exit $LASTEXITCODE"],
+                    capture_output=True, text=True, timeout=60,
+                    env={**os.environ, "HARNESS_GPU_TASK_WAIT_SECONDS": "0.5"})
+                self.assertEqual(process.returncode, 1, process.stderr)
+                self.assertIn("GPU task queue wait exceeded", process.stderr)
+                self.assertNotIn("ran", process.stdout)
+                self.assertFalse((root / ".runs/gpu-active.txt").exists())
+        finally:
+            holder.communicate("\n", timeout=30)

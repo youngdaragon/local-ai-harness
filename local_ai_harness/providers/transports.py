@@ -37,8 +37,11 @@ class InputError(Exception):
 
 
 def adapter_env():
-    keys = ("SYSTEMROOT", "WINDIR", "PATH", "HARNESS_LAYA_ROOT", "HARNESS_GATEWAY_TRACES")
-    return {key: os.environ[key] for key in keys if key in os.environ}
+    from local_ai_harness.providers import gpu_queue
+    keys = ("SYSTEMROOT", "WINDIR", "PATH", "HARNESS_LAYA_ROOT", "HARNESS_GATEWAY_TRACES", "HARNESS_GPU_WAIT_SECONDS")
+    # Adapters lack the variables that locate the user's state folder, so pass the queue folder itself.
+    return {**{key: os.environ[key] for key in keys if key in os.environ},
+            "HARNESS_GPU_QUEUE": str(gpu_queue.queue_dir())}
 
 
 def approved_local_tag(tags, model, digest):
@@ -287,6 +290,11 @@ def ollama_worker():
         body = strict_json(payload)
         if not isinstance(body, dict) or body.get("model") != model or mode not in (None, "chat", "generate"):
             raise UpstreamFailure("model_mismatch")
+        from local_ai_harness.providers import gpu_queue
+        options = body.get("options")
+        if (gpu_queue.placement(model)["device"] == "cpu"
+                and not (isinstance(options, dict) and options.get("num_gpu") == 0)):
+            raise UpstreamFailure("placement_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
         endpoint = "/api/chat" if mode == "chat" else "/api/generate"
         with gateway.call(model, role, policy="fixed_local"):

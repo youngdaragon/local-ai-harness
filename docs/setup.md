@@ -63,6 +63,12 @@ python harness.py minutes --audio examples/sora-art-market/meeting.wav --languag
 python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS, approved_local_tag, local_json; tags = local_json('GET', 11434, '/api/tags'); print(*(f'{tag}: {approved_local_tag(tags, tag, digest)}' for tag, digest in (MODELS | TASK_MODELS).items()), sep=chr(10))"
 ```
 
+#### GPU 대기열
+
+하네스의 Ollama 호출은 프로세스가 달라도 GPU 모델을 한 번에 하나만 올립니다. 호출 전에 사용자별 상태 폴더(Windows `%LOCALAPPDATA%\local-ai-harness\gpu`)의 파일 잠금을 잡고, VRAM에 다른 모델이 있으면 내린 뒤 `keep_alive` 2분으로 요청합니다. 작은 모델(`gemma3:1b`, `qwen3-embedding:0.6b`)은 `num_gpu=0`으로 CPU에서 돌려 대기열을 거치지 않습니다. 배치는 [`gpu_queue.PLACEMENT`](../local_ai_harness/providers/gpu_queue.py) 한 곳에서 정합니다.
+
+기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패합니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
+
 ### Laya
 
 워커 라우팅이나 로그 검수 어댑터를 쓸 때만 [Laya 0.5.3](https://pypi.org/project/laya/0.5.3/)과 영어 체크포인트를 준비하세요. 첫 다운로드 이후 하네스에서 오프라인 CPU로 사용합니다. 저장소를 여러 개 쓰면 `laya/`와 `laya-cache/`를 담은 공유 경로를 `HARNESS_LAYA_ROOT`로 지정할 수 있습니다. [라우팅과 검수 동작](usage.md#선택-기능)

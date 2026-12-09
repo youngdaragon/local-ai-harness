@@ -6,8 +6,9 @@ from time import monotonic
 
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
+from local_ai_harness.providers import gpu_queue
 from local_ai_harness.providers.observation import ollama_observation, review_observation
-from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, run_bounded, strict_json
+from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
 
 TEXT_LIMIT = 2048
@@ -94,20 +95,25 @@ def read_request(task, input_path, source_language, target_language, prompt):
 def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output"):
     start = monotonic()
     options = {"temperature": 0, "seed": 42, "num_ctx": context, "num_predict": predict}
-    payload = json.dumps({
-        "model": model, **body, "stream": False, "think": False,
-        "options": options,
-    }, ensure_ascii=False).encode()
-    exit_reason, data = run_bounded(
-        module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
-        payload, 60, HTTP_LIMIT * 3 + 512,
-    )
+    request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, "options": options})
+    options = request["options"]
+    payload = json.dumps(request, ensure_ascii=False).encode()
+    queue = None
+    try:
+        with gpu_queue.slot(model, port, role=role) as queue:
+            exit_reason, data = run_bounded(
+                module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
+                payload, 60, HTTP_LIMIT * 3 + 512,
+            )
+    except UpstreamFailure as error:
+        queue = getattr(error, "info", queue)
+        exit_reason, data = str(error), b""
     elapsed_ms = round((monotonic() - start) * 1000)
     attempted = data.startswith((b"generate\n", b"generate\r\n"))
     if metrics is not None:
         metrics.update(calls=int(attempted), payload_sha256=sha256(payload).hexdigest(),
                        options=options, think=False, wall_ms=elapsed_ms, transport_exit=exit_reason,
-                       provider_observation=review_observation({"model": model, "model_source": "requested"}))
+                       gpu_queue=queue, provider_observation=review_observation({"model": model, "model_source": "requested"}))
     if exit_reason != "0":
         return None, exit_reason, elapsed_ms
     try:

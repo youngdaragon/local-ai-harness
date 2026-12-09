@@ -10,7 +10,10 @@ from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
 from local_ai_harness.providers.observation import ollama_observation, review_observation
-from local_ai_harness.providers.transports import HTTP_LIMIT, MODELS, InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers.transports import (
+    HTTP_LIMIT, MODELS, InputError, UpstreamFailure, adapter_env, run_bounded, strict_json,
+)
 from local_ai_harness.results import RunResult
 
 
@@ -121,7 +124,7 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
     if model not in MODELS:
         return stage("model_unapproved", elapsed(start)) | {"model": model}, False
 
-    payload = json.dumps({
+    payload = json.dumps(gpu_queue.place(model, {
         "model": model,
         "prompt": (
             "The input is a JSON array of matching request_end records. "
@@ -147,14 +150,21 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
         "options": {
             "num_ctx": MAX_INPUT_TOKENS, "num_predict": MAX_OUTPUT_TOKENS, "temperature": 0,
         },
-    }).encode()
-    exit_reason, data = run_bounded(
-        module_command("local_ai_harness.providers.transports", str(port), model), payload, timeout, HTTP_LIMIT,
-    )
+    })).encode()
+    queue = None
+    try:
+        with gpu_queue.slot(model, port, role="verify log outcome") as queue:
+            exit_reason, data = run_bounded(
+                module_command("local_ai_harness.providers.transports", str(port), model), payload, timeout,
+                HTTP_LIMIT,
+            )
+    except UpstreamFailure as error:
+        queue = getattr(error, "info", queue)
+        exit_reason, data = str(error), b""
     attempted = data.startswith(b"generate\n") or data.startswith(b"generate\r\n")
     if attempted:
         data = data.split(b"\n", 1)[1]
-    metrics = stage(exit_reason, elapsed(start), int(attempted)) | {"model": model}
+    metrics = stage(exit_reason, elapsed(start), int(attempted)) | {"model": model, "gpu_queue": queue}
     metrics["provider_observation"] = review_observation({"model": model, "model_source": "requested"})
     if exit_reason != "0":
         return metrics, False
