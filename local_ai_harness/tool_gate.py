@@ -163,13 +163,14 @@ def _harness_paths(command, root):
                 continue  # the harness stops at the same help text or usage error before opening a file
             for _, action in _path_actions(parser, namespace):
                 value = getattr(namespace, action.dest)
-                if value is action.default and isinstance(value, Path):
+                given = value is not action.default
+                if not given and isinstance(value, Path):
                     value = root / value.relative_to(ROOT)  # a default such as .runs, in the checked root
                 for path in [str(path) for path in (value if isinstance(value, list) else [value])
                              if path is not None]:
                     state = action.dest in STATE_OPTIONS
-                    # Git Bash rewrites the part after = in x=/y before Python sees it.
-                    resolved = None if "=" in path else _target(path, str(root), root, state)
+                    # Git Bash rewrites the part after = in a typed x=/y before Python sees it.
+                    resolved = None if given and "=" in path else _target(path, str(root), root, state)
                     if action.dest == "job" and resolved is not None:
                         # dispatch resolves the job path and opens a lock beside the result.
                         resolved = _target(resolved + ".lock", str(root), root, state)

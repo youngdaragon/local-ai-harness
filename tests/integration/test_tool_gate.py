@@ -203,13 +203,19 @@ class GateDecisions(unittest.TestCase):
 
     def test_dispatch_lock_file_is_checked_beside_the_linked_job(self):
         # dispatch resolves --job first and opens the lock beside the target.
+        # Creating a file link needs rights CI may lack, so realpath reports .runs/j.json as a
+        # link to docs/k.json while the folder link beside k.json is real.
         (self.root / "docs" / "k.json").write_text("{}", encoding="utf-8")
-        try:
-            os.symlink(self.root / "docs" / "k.json", self.root / ".runs" / "j.json")
-        except OSError:
-            self.skipTest("file links need extra rights here")
         self.link("docs/k.json.lock", self.outside)
-        self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
+        job, target = os.path.join(self.root, ".runs", "j.json"), os.path.join(self.root, "docs", "k.json")
+        real_realpath = os.path.realpath
+
+        def realpath(path, *args, **kwargs):
+            return target if os.path.normpath(path) == job else real_realpath(path, *args, **kwargs)
+
+        with patch("os.path.realpath", realpath):
+            self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
+            self.assertIsNone(self.harness("dispatch --job .runs/other.json --log docs/a.md --request-id r"))
 
     def test_paths_that_cannot_be_resolved_are_denied(self):
         self.link("loop1", self.root / "loop2")
@@ -229,6 +235,12 @@ class GateDecisions(unittest.TestCase):
         with patch("os.lstat", lstat):
             self.assertIsNotNone(self.harness("inspect-log --log docs/locked/x.log"))
         self.assertIsNone(self.harness("inspect-log --log docs/new/x.log"))
+
+    def test_a_checkout_path_with_equals_keeps_the_default_records(self):
+        root = self.root.parent / "a=b"
+        (root / ".runs").mkdir(parents=True)
+        command = {"command": "python harness.py eval"}
+        self.assertIsNone(tool_gate.decide("grok", "run_terminal_command", command, str(root), root))
 
     def test_paths_another_program_may_rewrite_are_denied(self):
         # Git Bash rewrites a value after = and a path rooted without a drive.
