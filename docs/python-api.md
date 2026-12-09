@@ -131,3 +131,18 @@ print(run.status, run.payload.get("worker"))
 작업 파일에는 원래 요청, 진행 상태와 검수 이력이 저장됩니다. 재개 시 입력 파일을 다시 제공할 필요가 없습니다. 새 입력을 함께 제공하면 저장한 요청과 일치해야 합니다. 이미 승인된 작업은 다시 생성하거나 검수하지 않습니다. `retry_unavailable=True`는 `resume=True`와 함께 사용하며, 일시적으로 사용할 수 없었던 검수의 재시도를 한 번 허용합니다. 같은 작업 경로를 다른 호출이 실행 중이면 `job_busy`를 반환합니다.
 
 `payload["status"]`, `reason`, `routing`, `worker_history`, `reviews`로 작업 결과와 시도 이력을 확인합니다. 로그 워커의 호출 수는 `worker.artifact.stages`에 있습니다. `worker.artifact.result`는 보류 중에도 후보를 담을 수 있습니다. 문서 작업의 `receipt`에는 승인된 결과와 원문 근거, 미검증 항목이 담깁니다. 코드 생성의 `worker.artifact.validation`에는 문법 검사와 기능 테스트의 상태가 담깁니다.
+
+## 보조 검사
+
+규칙을 먼저 적용하고 규칙이 남긴 것만 로컬 `gemma4:12b`(GPU 대기열 경유, `think: false`)에 묻습니다. 모델 판단은 차단 근거로 쓰지 않습니다. 결과의 `model_calls`는 모델 요청을 시도한 수이며, 규칙으로 끝나면 0입니다.
+
+### 외부로 보내기 전 가리기
+
+`local_ai_harness.guards.redact.redact(text, *, port=11434, seconds=120, wait=None)`
+
+- 키·토큰·개인 키·카드(Luhn)·주민등록번호 형식·전화·이메일·계좌·IP·URL 속 비밀번호는 규칙이 `[API_KEY]`처럼 바꿉니다. 문서용 IP 대역(RFC 5737)과 루프백은 규칙에서 빼고 모델이 문맥으로 판단합니다.
+- 규칙 뒤에 산문이 남으면 모델이 이름·주소·메신저 ID·산문 비밀번호 같은 구간을 고르고, 그 구간을 `[PII]`로 바꿉니다(공백 차이는 허용, 겹치는 구간은 합침). 모델이 고른 구간이 원문 어느 값에도 없거나 두 값에 걸쳐 있으면 `unmatched_span`으로 보내지 않습니다. 대문자 코드(`OK`, `HTTP`)만 남으면 모델을 부르지 않으므로 대문자로만 쓴 이름은 가려지지 않습니다.
+- `send_allowed`가 `true`일 때만 `text`를 밖으로 보냅니다. 모델이 없거나 실패·시간 초과·형식 오류, UTF-8로 쓸 수 없는 글자(`invalid_text`), 가린 키끼리 이름이 겹치는 경우(`key_collision`)면 `false`와 `failure`를 돌려줍니다(fail closed).
+- `redact_packet(packet, *, skip=(), ...)`는 JSON 값의 문자열을 같은 방식으로 가리고 구조는 유지합니다. 키와 숫자는 규칙만 적용합니다. `skip`에 적은 최상위 필드는 하네스가 쓴 값으로 보고 규칙만 적용하며 모델에 보내지 않습니다.
+
+동봉 OpenCode 검수기는 `--console`(외부 무료 모델)로 실행할 때 패킷을 이 함수로 가린 뒤 보냅니다. 가리지 못하면 보내지 않고 `redaction_unavailable`로 거절합니다. 가리기 호출 수·시간·실패 사유는 검수 기록의 `redaction`에 남습니다.

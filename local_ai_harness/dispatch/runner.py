@@ -28,7 +28,7 @@ REVIEW_TIMEOUT = 50
 REVIEW_DIAGNOSTICS = (*ERROR_KINDS, "timeout", "invalid_output", "local_catalog_unavailable",
                       "local_model_unavailable", "invalid_adapter_deadline", "gateway_trace_unavailable",
                       "launch_failure", "output_limit", "read_failure", "process_isolation_failure",
-                      "process_cleanup_failure", *log_analysis.GPU_QUEUE_FAILURES)
+                      "process_cleanup_failure", "redaction_unavailable", *log_analysis.GPU_QUEUE_FAILURES)
 CRITERIA = (
     "Use only request_end records whose request ID matches exactly. Return the status "
     "(OK, explicit failure code, or UNKNOWN for missing, redacted or conflicting results), "
@@ -228,8 +228,14 @@ def review(config, packet):
         reason = "missing_revision_reason"
     elif outcome != "revise" and reason not in REVIEW_DIAGNOSTICS:
         reason = None
-    return {"provider": config["provider"], "outcome": outcome, "reason": reason,
-            "elapsed_ms": ms, "provider_observation": review_observation(answer)}
+    entry = {"provider": config["provider"], "outcome": outcome, "reason": reason,
+             "elapsed_ms": ms, "provider_observation": review_observation(answer)}
+    if "redaction" in answer:
+        try:
+            entry["redaction"] = log_analysis.redaction_record(answer["redaction"])
+        except ValueError:
+            entry.update(outcome="failed", reason="invalid_output")
+    return entry
 
 
 def run_job(path, job, reviewers, resume, retry, use_jev):
