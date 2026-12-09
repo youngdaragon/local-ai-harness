@@ -14,6 +14,7 @@ from local_ai_harness import log_analysis as harness
 from local_ai_harness.cli import main as harness_main
 from tests.support import ROOT, SUPPORT
 from tests.support.gateway_fixture_env import setUpModule
+from tests.support.reviewers import run_fake_reviewers
 
 
 class Dispatch(unittest.TestCase):
@@ -29,6 +30,15 @@ class Dispatch(unittest.TestCase):
                 self.assertIn(score, candidates[model])
 
     def dispatch(self, directory, *args):
+        if "--reviewers" in args:
+            # Fake reviewer scripts run only in-process, where the bundled-adapter check is skipped.
+            run_fake_reviewers(self)
+            stdout = StringIO()
+            with patch.object(sys, "argv", ["harness.py", "dispatch", "--job", str(Path(directory) / "job.json"),
+                                            *args]), \
+                    patch.dict(os.environ, {"DISPATCH_TEST_SECRET": "do not forward"}), redirect_stdout(stdout):
+                code = harness_main()
+            return code, json.loads(stdout.getvalue())
         command = [sys.executable, str(ROOT / "harness.py"), "dispatch",
                    "--job", str(Path(directory) / "job.json"), *args]
         completed = subprocess.run(command, capture_output=True, text=True, timeout=90,

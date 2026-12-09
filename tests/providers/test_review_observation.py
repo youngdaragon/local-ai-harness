@@ -8,6 +8,7 @@ from local_ai_harness import log_analysis
 from local_ai_harness.dispatch import runner
 from tests.support import ROOT
 from tests.support.gateway_fixture_env import setUpModule
+from tests.support.reviewers import run_fake_reviewers
 
 
 def adapter_config(directory, code, events):
@@ -26,6 +27,9 @@ def adapter_config(directory, code, events):
 
 
 class ProviderObservation(unittest.TestCase):
+    def setUp(self):
+        run_fake_reviewers(self)
+
     LOG = '{"req":"r","event":"request_end","result":{"outcome":"ok"}}'
 
     def test_dispatch_persists_only_observed_quota_metadata_and_times_manual_retry(self):

@@ -89,13 +89,13 @@ OpenCode는 저장소를 열어 대화하거나 아래 어댑터를 실행하는
 | 공급자 | 공식 설치와 인증 | 공개 main의 연결 방식 |
 |---|---|---|
 | OpenCode 2 (`opencode`) | [설치](https://opencode.ai/docs/) · [채팅 인증](https://opencode.ai/docs/cli/providers/) | 동봉 어댑터는 로그 `dispatch` 응답 형식을 사용합니다. 기본은 인증 없는 로컬 Ollama `gemma4:12b`이고, `--console`을 추가하면 외부 무료 모델 `opencode/deepseek-v4.1-flash-free`만 사용합니다. 실행마다 임시 XDG 디렉터리와 전용 설정을 쓰므로 평소 채팅 로그인은 가져오지 않습니다. 인증·쿼터 부족 시 검수가 보류될 수 있습니다. [Console 모델 목록](https://opencode.ai/docs/console/models/#free-models) |
-| Google Antigravity CLI (`antigravity`) | [CLI 설치](https://antigravity.google/docs/getting-started?tab=cli#download-and-install) · `agy`에서 Google 계정 로그인. [비대화형 실행](https://antigravity.google/docs/cli/headless/) | 사용자 어댑터가 `agy`를 호출하고 판정을 변환 |
-| Grok Build CLI (`grok`) | [설치와 로그인](https://docs.grok.com/build/overview#install) · `grok`에서 브라우저 인증, 원격에서는 `grok login --device-auth`. 자동화에는 `XAI_API_KEY` 방식도 있습니다. | 사용자 어댑터가 `grok`을 호출하고 판정을 변환 |
-| GitHub Copilot CLI (`copilot`) | [설치](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) · `copilot`에서 `/login`. [자동화와 계정 인증](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | 사용자 어댑터가 `copilot`을 호출하고 판정을 변환 |
+| Google Antigravity CLI (`antigravity`) | [CLI 설치](https://antigravity.google/docs/getting-started?tab=cli#download-and-install) · `agy`에서 Google 계정 로그인. [비대화형 실행](https://antigravity.google/docs/cli/headless/) | 실행 전 차단(`reviewer_tools_unbounded`) |
+| Grok Build CLI (`grok`) | [설치와 로그인](https://docs.grok.com/build/overview#install) · `grok`에서 브라우저 인증, 원격에서는 `grok login --device-auth`. 자동화에는 `XAI_API_KEY` 방식도 있습니다. | 실행 전 차단(`reviewer_tools_unbounded`) |
+| GitHub Copilot CLI (`copilot`) | [설치](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli) · `copilot`에서 `/login`. [자동화와 계정 인증](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | 실행 전 차단(`reviewer_tools_unbounded`) |
 
-위 CLI의 설치와 로그인은 해당 도구를 단독으로 사용할 때의 절차입니다. `argv`의 첫 항목은 어댑터 실행 파일의 절대 경로(Windows는 `.exe`)여야 합니다. 직접 연결할 때는 어댑터가 표준 입력의 검수 JSON을 읽고 표준 출력으로 하네스 판정 JSON을 반환하도록 작성하세요. `run`은 `outcome: reviewed`에 `result`의 판정과 근거 행을 요구하며 `denied`·`quota`·`auth_required`도 받습니다. 로그 `dispatch`는 `approved`·`revise`·`denied`·`quota`·`auth_required`를 받으며 `revise`에 사유가 필요합니다. 어댑터는 임시 작업 디렉터리와 제한된 환경에서 실행됩니다. 사용자 홈과 인증 환경 변수가 자동 전달되지 않으므로 커스텀 어댑터에서 인증을 별도로 준비하세요. 공급자별 이용 조건과 비용은 해당 계정에서 확인하세요. [run 판정 형식](../local_ai_harness/log_analysis.py#L242) · [dispatch 판정 형식](../local_ai_harness/dispatch/runner.py#L186) · [어댑터 환경](../local_ai_harness/providers/transports.py#L37)
+위 CLI의 설치와 로그인은 해당 도구를 단독으로 사용할 때의 절차입니다. 저장소에서 직접 연 CLI의 도구 권한은 [권한 기본값](usage.md#copilot-cligrok-buildantigravity-권한)을 확인하세요. 세 CLI를 부르는 검수 어댑터는 하네스가 도구 권한을 보장할 수 없어 시작 전에 차단합니다. 하네스는 [허용 조건](usage.md#선택-기능)에 맞는 동봉 OpenCode 어댑터만 실행합니다. 어댑터는 임시 작업 디렉터리와 제한된 환경에서 실행되며, 사용자 홈과 인증 환경 변수는 전달되지 않습니다. [run 판정 형식](../local_ai_harness/log_analysis.py#L282) · [dispatch 판정 형식](../local_ai_harness/dispatch/runner.py#L193) · [어댑터 환경](../local_ai_harness/providers/transports.py#L37)
 
-동봉 OpenCode 어댑터로 로컬 로그 검수를 설정하려면 아래 경로를 실제 절대 경로로 바꾸고 `reviewers.json`으로 저장하세요. Windows에서는 `python.exe`와 독립 `opencode.exe` 경로를 지정합니다. Ollama 로그 모델, `gemma4:12b`, Laya를 준비한 뒤 합성 로그로 실행하세요.
+동봉 OpenCode 어댑터로 로컬 로그 검수를 설정하려면 아래 경로를 실제 절대 경로로 바꾸고 `reviewers.json`으로 저장하세요. Windows에서는 `python.exe`와 독립 `opencode.exe` 경로를 지정합니다. 하네스는 첫 항목 대신 자신의 Python으로 저장소의 `review_opencode.py`를 실행합니다. Ollama 로그 모델, `gemma4:12b`, Laya를 준비한 뒤 합성 로그로 실행하세요.
 
 ```json
 [

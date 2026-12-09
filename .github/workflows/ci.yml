@@ -48,9 +48,27 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP "opencode"
           Expand-Archive $archive -DestinationPath $target
           $target >> $env:GITHUB_PATH
+      - name: Install Copilot CLI and Grok Build
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "copilot-win32-x64.tgz"
+          Invoke-WebRequest "https://registry.npmjs.org/@github/copilot-win32-x64/-/copilot-win32-x64-1.0.121.tgz" -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne "9b49491ef3b11c3360ce6df87daf64d2c268a3e184fcd13de29215d7610145d1") {
+            throw "Unexpected Copilot CLI archive hash"
+          }
+          $tools = Join-Path $env:RUNNER_TEMP "agent-clis"
+          New-Item -ItemType Directory -Path $tools | Out-Null
+          tar -xzf $archive -C $tools --strip-components=1 package/copilot.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $grok = Join-Path $tools "grok.exe"
+          Invoke-WebRequest "https://x.ai/cli/grok-1.0.106-windows-x86_64.exe" -OutFile $grok
+          if ((Get-FileHash $grok).Hash -ne "80d2bde377c06d205cabf823505a0f603321c3f1b5c19d728bba7d3ea39fd206") {
+            throw "Unexpected Grok Build binary hash"
+          }
+          $tools >> $env:GITHUB_PATH
       - name: Run unittest suite
         env:
           HARNESS_OPENCODE_PERMISSIONS: "1"
+          HARNESS_TOOL_GATE_LIVE: "1"
         run: |
           rg --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

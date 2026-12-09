@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -m local_ai_harness.tool_gate grok",
+            "timeout": 30,
+            "failClosed": true
+          }
+        ]
+      }
+    ]
+  }
+}

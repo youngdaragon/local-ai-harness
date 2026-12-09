@@ -16,6 +16,7 @@ from local_ai_harness.dispatch import runner as dispatch
 from local_ai_harness import cli, log_analysis as harness
 from local_ai_harness.providers import review_opencode
 from local_ai_harness.tasks import workloads
+from tests.support.reviewers import run_fake_reviewers
 from tests.support import ROOT, SUPPORT
 from tests.support.gateway_fixture_env import GATEWAY_FIXTURE
 
@@ -329,6 +330,9 @@ class DocumentRegressions(unittest.TestCase):
 
 
 class ReviewerRegressions(unittest.TestCase):
+    def setUp(self):
+        run_fake_reviewers(self)
+
     def test_unverified_nested_log_can_be_reassigned_for_normalized_verification(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

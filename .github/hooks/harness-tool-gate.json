@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "python3 -m local_ai_harness.tool_gate copilot",
+        "powershell": "python -m local_ai_harness.tool_gate copilot",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}

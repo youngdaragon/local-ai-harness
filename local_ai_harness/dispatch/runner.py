@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic
 
 from local_ai_harness.dispatch import task_runner as dispatch_tasks
+from local_ai_harness import log_analysis
 from local_ai_harness.log_analysis import INPUT_BYTES, read_local, result, scan, valid_free_config
 from local_ai_harness.paths import module_command
 from local_ai_harness.providers.observation import ERROR_KINDS, review_observation
@@ -185,15 +186,24 @@ def work(request, packet, model, directory):
     }
 
 
+class _Blocked(Exception):
+    pass
+
+
 def review(config, packet):
     from local_ai_harness.providers import gateway
     start = monotonic()
+    command = log_analysis.bounded_reviewer_command(config)
     try:
+        if command is None:
+            raise _Blocked
         with TemporaryDirectory() as isolated, gateway.call(
                 config["provider"], "review dispatch result", timeout=REVIEW_TIMEOUT) as deadline:
             env = {**adapter_env(), "HARNESS_ADAPTER_DEADLINE": str(deadline)}
-            code, answer, _ = invoke(config["argv"], packet, deadline - monotonic(), 8192, cwd=isolated, env=env,
+            code, answer, _ = invoke(command, packet, deadline - monotonic(), 8192, cwd=isolated, env=env,
                                      kill_tree=True)
+    except _Blocked:
+        code, answer = log_analysis.REVIEWER_BLOCKED, {}
     except gateway.UpstreamFailure as error:
         code, answer = str(error), {}
     except OSError:
@@ -441,6 +451,9 @@ def dispatch(*, job: Path, task: str | None = None, input: Path | None = None,
             if (not isinstance(reviewers, list) or not all(map(valid_free_config, reviewers))
                     or len({entry["provider"] for entry in reviewers}) != len(reviewers)):
                 raise InputError("invalid_reviewers")
+            if any(log_analysis.bounded_reviewer_command(entry) is None for entry in reviewers):
+                return RunResult(1, {"status": "blocked", "reason": log_analysis.REVIEWER_BLOCKED,
+                                     "adapter_started": False})
             if not exists:
                 write_job(path, job)
             run_job(path, job, reviewers, resume, retry_unavailable, use_jev)

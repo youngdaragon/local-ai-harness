@@ -9,6 +9,7 @@ from unittest.mock import patch
 from local_ai_harness import log_analysis as harness
 from tests.support import ROOT
 from tests.support.gateway_fixture_env import setUpModule
+from tests.support.reviewers import run_fake_reviewers
 
 
 class Rules(unittest.TestCase):
@@ -272,6 +273,9 @@ class Ollama(unittest.TestCase):
         self.assertEqual(report["stages"]["ollama"]["reason"], "invalid_output")
 
 class FreeReview(unittest.TestCase):
+    def setUp(self):
+        run_fake_reviewers(self)
+
     LOG = ('{"req":"private-account@example.com","event":"request_end",'
            '"result":{"outcome":"failed","error":"SECRET_KEY","note":"PRIVATE_VALUE"}}')
 
