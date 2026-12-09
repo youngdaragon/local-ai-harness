@@ -65,9 +65,9 @@ python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 
 #### GPU 대기열
 
-하네스의 Ollama 호출은 프로세스가 달라도 GPU 모델을 한 번에 하나만 올립니다. 호출 전에 사용자별 상태 폴더(Windows `%LOCALAPPDATA%\local-ai-harness\gpu`)의 파일 잠금을 잡고, VRAM에 다른 모델이 있으면 내린 뒤 `keep_alive` 2분으로 요청합니다. 작은 모델(`gemma3:1b`, `qwen3-embedding:0.6b`)은 `num_gpu=0`으로 CPU에서 돌려 대기열을 거치지 않습니다. 배치는 [`gpu_queue.PLACEMENT`](../local_ai_harness/providers/gpu_queue.py) 한 곳에서 정합니다.
+하네스의 Ollama 호출은 프로세스가 달라도 GPU 모델을 한 번에 하나만 올립니다. 요청을 보내는 프로세스가 사용자별 상태 폴더(Windows `%LOCALAPPDATA%\local-ai-harness\gpu`, `HARNESS_GPU_QUEUE`로 바꿀 때는 절대 경로)의 파일 잠금을 요청이 끝날 때까지 잡습니다. VRAM에 다른 모델이 있으면 내리고 `/api/ps`에서 내려간 것을 확인한 뒤 `keep_alive` 2분으로 요청합니다. 확인하지 못하면 `gpu_unload_failed` 또는 `gpu_state_unavailable`로 멈춥니다. 작은 모델(`gemma3:1b`, `qwen3-embedding:0.6b`)은 `num_gpu=0`으로 CPU에서 돌려 대기열을 거치지 않습니다. 배치는 [`gpu_queue.PLACEMENT`](../local_ai_harness/providers/gpu_queue.py) 한 곳에서 정합니다.
 
-기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패합니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
+기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패하며, 로그 검수는 다른 검수 모델로 넘기지 않고 검토 필요로 남깁니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
 
 ### Laya
 

@@ -14,7 +14,8 @@ from local_ai_harness.paths import module_command
 from local_ai_harness.providers.observation import ERROR_KINDS, review_observation
 from local_ai_harness.providers.route_laya import resolve_worker
 from local_ai_harness.providers.route_jev import ask_jev, execute_choice
-from local_ai_harness.providers.transports import InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers.transports import InputError, UpstreamFailure, adapter_env, run_bounded, strict_json
 from local_ai_harness.results import RunResult
 from local_ai_harness.tasks import codegen, document_task
 
@@ -27,7 +28,7 @@ REVIEW_TIMEOUT = 50
 REVIEW_DIAGNOSTICS = (*ERROR_KINDS, "timeout", "invalid_output", "local_catalog_unavailable",
                       "local_model_unavailable", "invalid_adapter_deadline", "gateway_trace_unavailable",
                       "launch_failure", "output_limit", "read_failure", "process_isolation_failure",
-                      "process_cleanup_failure")
+                      "process_cleanup_failure", *log_analysis.GPU_QUEUE_FAILURES)
 CRITERIA = (
     "Use only request_end records whose request ID matches exactly. Return the status "
     "(OK, explicit failure code, or UNKNOWN for missing, redacted or conflicting results), "
@@ -168,6 +169,11 @@ def select_worker(packet, attempts, workers=WORKERS):
 
 
 def work(request, packet, model, directory):
+    try:
+        # The worker may wait for the GPU slot before its model call starts.
+        gpu_wait = gpu_queue.worker_wait(model)[0]
+    except UpstreamFailure:
+        gpu_wait = 0
     with TemporaryDirectory(dir=directory) as isolated:
         root = Path(isolated)
         source = root / "input.log"
@@ -175,7 +181,7 @@ def work(request, packet, model, directory):
         code, report, ms = invoke(
             module_command("local_ai_harness.dispatch.worker"),
             {**packet, "request_id": request["request_id"], "model": model},
-            40, 65536, cwd=root,
+            40 + gpu_wait, 65536, cwd=root,
         )
     return {
         "model": model, "exit": code, "elapsed_ms": ms, "artifact": report,

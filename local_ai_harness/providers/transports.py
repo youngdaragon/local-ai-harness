@@ -297,12 +297,16 @@ def ollama_worker():
             raise UpstreamFailure("placement_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
         endpoint = "/api/chat" if mode == "chat" else "/api/generate"
-        with gateway.call(model, role, policy="fixed_local"):
-            print("generate", flush=True)
-            generation = local_json("POST", port, endpoint, payload)
-        print(json.dumps({"generation": generation}))
+        # This process sends the request, so it holds the GPU slot for as long as the request can run.
+        with gpu_queue.slot(model, port, role=role) as queue:
+            with gateway.call(model, role, policy="fixed_local"):
+                print("generate", flush=True)
+                generation = local_json("POST", port, endpoint, payload)
+        print(json.dumps({"generation": generation, "gpu_queue": queue}))
     except UpstreamFailure as error:
         reply = {"failure": str(error)}
+        if getattr(error, "info", None):
+            reply["gpu_queue"] = error.info
         if error.provider_error:
             observation = review_observation({"model": model, "model_source": "requested"})
             observation["errors"].append(error.provider_error)

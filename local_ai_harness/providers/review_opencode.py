@@ -113,6 +113,9 @@ def review(executable, packet, console):
                      "--model", model, "--format", "json", prompt],
                     b"", deadline - monotonic(), 32768, env=env, include_stderr=True, kill_tree=True,
                 )
+                if not console:
+                    # The OpenAI-compatible endpoint takes no keep_alive, so shorten it afterwards.
+                    gpu_queue.keep_briefly(LOCAL_MODEL, LOCAL_PORT, fetch=local_json)
     except UpstreamFailure as error:
         return {"outcome": "denied", "reason": str(error), **model_details}
     texts, errors, seen_steps, seen_errors = [], [], set(), set()

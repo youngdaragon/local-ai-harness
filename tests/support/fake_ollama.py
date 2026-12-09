@@ -16,6 +16,8 @@ class FakeOllama:
     def __init__(self, test, *, tags=(), loaded=(), reply=None):
         self.calls = []
         self.loaded = list(loaded)
+        self.unload_works = True
+        self.ps_status = None
         digests = {**MODELS, **TASK_MODELS}
         self.tags = [{"name": name, "digest": digests.get(name, "0" * 64)} for name in tags]
         self.reply = reply or (lambda path, body: {"model": body.get("model"), "done": True,
@@ -38,14 +40,15 @@ class FakeOllama:
 
             def do_GET(self):
                 if self.path == "/api/ps":
-                    self.respond({"models": fake.loaded})
+                    self.respond(fake.ps_status or {"models": fake.loaded})
                 else:
                     self.respond({"models": fake.tags})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.calls.append((self.path, body))
-                if body.get("keep_alive") == 0 and not body.get("prompt") and not body.get("messages"):
+                if (fake.unload_works and body.get("keep_alive") == 0 and not body.get("prompt")
+                        and not body.get("messages")):
                     fake.loaded = [entry for entry in fake.loaded if entry.get("name") != body.get("model")]
                 self.respond(fake.reply(self.path, body))
 

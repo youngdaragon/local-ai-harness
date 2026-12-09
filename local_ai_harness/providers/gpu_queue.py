@@ -29,6 +29,7 @@ KEEP_ALIVE = "2m"
 DEFAULT_WAIT_SECONDS = 300
 POLL_SECONDS = 0.2
 CATALOG_TIMEOUT = 3
+UNLOAD_SECONDS = 30
 
 
 class GpuQueueTimeout(UpstreamFailure):
@@ -39,6 +40,9 @@ class GpuQueueTimeout(UpstreamFailure):
 
 def queue_dir():
     if configured := os.environ.get("HARNESS_GPU_QUEUE"):
+        # Workers run in other folders, so a relative path would name a different lock.
+        if not Path(configured).is_absolute():
+            raise UpstreamFailure("invalid_gpu_queue")
         return Path(configured)
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME")
     return (Path(base) if base else Path.home() / ".local" / "state") / "local-ai-harness" / "gpu"
@@ -59,6 +63,14 @@ def wait_limit():
 
 def placement(model):
     return PLACEMENT.get(model, {"device": "gpu"})
+
+
+def worker_wait(model, wait=None):
+    """Return (seconds a worker for `model` may wait for the GPU, environment that sets it)."""
+    if placement(model)["device"] == "cpu":
+        return 0.0, None
+    seconds = wait_limit() if wait is None else max(0.001, wait)
+    return seconds, {**os.environ, "HARNESS_GPU_WAIT_SECONDS": repr(seconds)}
 
 
 def place(model, body):
@@ -116,24 +128,45 @@ def _record(directory, event, **fields):
         raise UpstreamFailure("gpu_queue_unavailable") from error
 
 
-def _unload_others(model, port, fetch):
+def _gpu_models(model, port, fetch):
+    """Names of other models that hold VRAM now."""
     try:
         loaded = fetch("GET", port, "/api/ps", timeout=CATALOG_TIMEOUT).get("models")
-    except (HTTPException, OSError, ValueError, UpstreamFailure):
-        return [], "ps_unavailable"
-    unloaded, failure = [], None
-    for entry in loaded if isinstance(loaded, list) else ():
-        name = entry.get("name") if isinstance(entry, dict) else None
-        vram = entry.get("size_vram") if isinstance(entry, dict) else None
-        if not isinstance(name, str) or name == model or type(vram) is not int or vram <= 0:
-            continue
+    except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
+        raise UpstreamFailure("gpu_state_unavailable") from error
+    if not isinstance(loaded, list):
+        raise UpstreamFailure("gpu_state_unavailable")
+    return [entry["name"] for entry in loaded
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"] != model
+            and type(entry.get("size_vram")) is int and entry["size_vram"] > 0]
+
+
+def _unload_others(model, port, fetch):
+    """Unload other GPU models and return their names once /api/ps no longer lists them in VRAM."""
+    others = _gpu_models(model, port, fetch)
+    for name in others:
         try:
             fetch("POST", port, "/api/generate", json.dumps({"model": name, "keep_alive": 0}).encode(),
-                       timeout=60)
-            unloaded.append(name)
-        except (HTTPException, OSError, ValueError, UpstreamFailure):
-            failure = "unload_failed"
-    return unloaded, failure
+                  timeout=UNLOAD_SECONDS)
+        except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
+            raise UpstreamFailure("gpu_unload_failed") from error
+    # Ollama may finish freeing memory after it answers the unload request.
+    deadline = monotonic() + UNLOAD_SECONDS
+    while others and set(others) & set(_gpu_models(model, port, fetch)):
+        if monotonic() >= deadline:
+            raise UpstreamFailure("gpu_unload_failed")
+        sleep(POLL_SECONDS)
+    return others
+
+
+def keep_briefly(model, port, fetch=local_json):
+    """Set a short keep_alive on a loaded model whose request could not carry one."""
+    try:
+        fetch("POST", port, "/api/generate", json.dumps({"model": model, "keep_alive": KEEP_ALIVE}).encode(),
+              timeout=CATALOG_TIMEOUT)
+    except (HTTPException, OSError, ValueError, UpstreamFailure):
+        return False
+    return True
 
 
 def _waiting_hook():
@@ -175,7 +208,11 @@ def slot(model, port, *, role, wait=None, fetch=local_json):
                 marker.flush()
             except OSError as error:
                 raise UpstreamFailure("gpu_queue_unavailable") from error
-            while not _try_lock(lock):
+            while True:
+                _waiting_hook()
+                waited = monotonic() - started
+                sleep(min(POLL_SECONDS, max(0.0, limit - waited)))
+                # Check the limit before trying again, so a lock freed after the limit is not taken.
                 waited = monotonic() - started
                 if waited >= limit:
                     info = {"device": "gpu", "wait_ms": round(waited * 1000),
@@ -183,19 +220,24 @@ def slot(model, port, *, role, wait=None, fetch=local_json):
                     _record(directory, "timeout", model=model, role=role, wait_ms=info["wait_ms"],
                             holder=info["holder"])
                     raise GpuQueueTimeout(info)
-                _waiting_hook()
-                sleep(min(POLL_SECONDS, max(0.0, limit - waited)))
+                if _try_lock(lock):
+                    break
+            marker.close()
+            marker = None
+            ticket.unlink(missing_ok=True)
         wait_ms = round((monotonic() - started) * 1000)
         try:
             (directory / "holder.json").write_text(json.dumps({**me, "since": _now()}), encoding="utf-8")
             _record(directory, "acquired", model=model, role=role, wait_ms=wait_ms)
-            unloaded, failure = _unload_others(model, port, fetch)
-            info = {"device": "gpu", "wait_ms": wait_ms, "unloaded": unloaded}
-            if failure:
-                info["unload_failure"] = failure
-            if unloaded or failure:
-                _record(directory, "unload", model=model, unloaded=unloaded, failure=failure)
-            yield info
+            try:
+                unloaded = _unload_others(model, port, fetch)
+            except UpstreamFailure as error:
+                _record(directory, "unload_failure", model=model, failure=str(error))
+                error.info = {"device": "gpu", "wait_ms": wait_ms}
+                raise
+            if unloaded:
+                _record(directory, "unload", model=model, unloaded=unloaded)
+            yield {"device": "gpu", "wait_ms": wait_ms, "unloaded": unloaded}
         finally:
             try:
                 (directory / "holder.json").unlink(missing_ok=True)

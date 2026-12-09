@@ -92,38 +92,41 @@ def read_request(task, input_path, source_language, target_language, prompt):
     return request
 
 
-def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output"):
+def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output",
+             timeout=60, wait=None):
     start = monotonic()
     options = {"temperature": 0, "seed": 42, "num_ctx": context, "num_predict": predict}
     request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, "options": options})
     options = request["options"]
     payload = json.dumps(request, ensure_ascii=False).encode()
-    queue = None
     try:
-        with gpu_queue.slot(model, port, role=role) as queue:
-            exit_reason, data = run_bounded(
-                module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
-                payload, 60, HTTP_LIMIT * 3 + 512,
-            )
+        # The transport worker holds the GPU slot; give it time to wait for the slot as well as to run.
+        wait_seconds, env = gpu_queue.worker_wait(model, wait)
+        exit_reason, data = run_bounded(
+            module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
+            payload, timeout + wait_seconds, HTTP_LIMIT * 3 + 512, env=env,
+        )
     except UpstreamFailure as error:
-        queue = getattr(error, "info", queue)
         exit_reason, data = str(error), b""
     elapsed_ms = round((monotonic() - start) * 1000)
     attempted = data.startswith((b"generate\n", b"generate\r\n"))
     if metrics is not None:
         metrics.update(calls=int(attempted), payload_sha256=sha256(payload).hexdigest(),
                        options=options, think=False, wall_ms=elapsed_ms, transport_exit=exit_reason,
-                       gpu_queue=queue, provider_observation=review_observation({"model": model, "model_source": "requested"}))
+                       gpu_queue=None,
+                       provider_observation=review_observation({"model": model, "model_source": "requested"}))
     if exit_reason != "0":
         return None, exit_reason, elapsed_ms
     try:
         reply = strict_json(data.split(b"\n", 1)[1] if attempted else data)
+        if metrics is not None:
+            metrics["gpu_queue"] = reply.get("gpu_queue")
         if (isinstance(reply.get("failure"), str)
-                and reply.keys() <= {"failure", "provider_observation"}):
+                and reply.keys() <= {"failure", "provider_observation", "gpu_queue"}):
             if metrics is not None and "provider_observation" in reply:
                 metrics["provider_observation"] = review_observation(reply)
             return None, reply["failure"], elapsed_ms
-        if not attempted:
+        if not attempted or not reply.keys() <= {"generation", "gpu_queue"}:
             raise ValueError("invalid reply")
         response = reply["generation"]
         if metrics is not None:
