@@ -102,30 +102,56 @@ def chunks(text):
         yield current
 
 
+def _span_pattern(span):
+    # The model often rewrites runs of spaces or line breaks; any whitespace run between words still matches.
+    return re.compile(r"\s+".join(re.escape(word) for word in span.split()))
+
+
 def _model_spans(texts, port, deadline, wait):
-    """Return (spans, calls, failure) for spans the model names in `texts`."""
-    spans, calls = set(), 0
+    """Return (patterns, calls, failure) for the spans the model names in `texts`.
+
+    A span that no single text holds fails the whole pass: the model saw something it could not copy, and
+    sending the rest would send that thing too.
+    """
+    patterns, calls = {}, 0
     for chunk in chunks("\n".join(texts)):
         remaining = deadline - monotonic()
         if remaining <= 0:
-            return spans, calls, "timeout"
+            return patterns, calls, "timeout"
         value, failure, metrics = guard_model.ask_json(
             SYSTEM, chunk, SCHEMA, role="redact text before external review", predict=PREDICT, context=CONTEXT,
             port=port, timeout=remaining, wait=remaining if wait is None else wait)
         calls += metrics.get("calls", 0)
         if failure:
-            return spans, calls, failure
+            return patterns, calls, failure
         found = value.get("spans")
         if value.keys() != {"spans"} or not isinstance(found, list) or not all(isinstance(s, str) for s in found):
-            return spans, calls, "invalid_output"
-        spans.update(span for span in found
-                     if len(span.strip()) >= 2 and not _PLACEHOLDER.fullmatch(span.strip()) and span in chunk)
-    return spans, calls, None
+            return patterns, calls, "invalid_output"
+        for span in found:
+            span = span.strip()
+            # One character names nobody, and masking it everywhere would wreck the text.
+            if len(span) < 2 or _PLACEHOLDER.fullmatch(span) or span in patterns:
+                continue
+            pattern = _span_pattern(span)
+            if not any(pattern.search(text) for text in texts):
+                return patterns, calls, "unmatched_span"
+            patterns[span] = pattern
+    if monotonic() > deadline:
+        return patterns, calls, "timeout"
+    return patterns, calls, None
 
 
-def _apply(text, spans):
-    for span in sorted(spans, key=len, reverse=True):
-        text = text.replace(span, "[PII]")
+def _apply(text, patterns):
+    """Mask every match of every pattern; overlapping matches merge into one mask."""
+    found = sorted(match.span() for pattern in patterns for match in pattern.finditer(text) if match.end() > match.start())
+    merged = []
+    for start, end in found:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    for start, end in reversed(merged):
+        text = text[:start] + "[PII]" + text[end:]
     return text
 
 
@@ -136,37 +162,56 @@ def redact(text, *, port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
 
 
 def redact_packet(packet, *, skip=(), port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
-    """Mask every string in a JSON value except top-level fields named in `skip`.
+    """Mask every string, key and number in a JSON value.
 
-    Fields in `skip` hold values the harness itself wrote, such as task names and criteria.
+    Top-level fields named in `skip` hold values the harness itself wrote, such as task names and criteria.
+    Rules still mask them, but they are not sent to the model nor changed by its spans. Keys and numbers
+    pass the rules only, so a whole packet of labels and codes needs no model call.
     """
     started = monotonic()
     hits, prose = [], []
 
-    def rules(value, top=False):
+    def rule(text, ask):
+        masked, found = rule_mask(text)
+        hits.extend(found)
+        if ask and needs_model(masked):
+            prose.append(masked)
+        return masked
+
+    def rules(value, ask=True, top=False):
         if isinstance(value, dict):
-            return {key: item if top and key in skip else rules(item) for key, item in value.items()}
+            return {rule(key, False): rules(item, ask and not (top and key in skip)) for key, item in value.items()}
         if isinstance(value, list):
-            return [rules(item) for item in value]
+            return [rules(item, ask) for item in value]
         if isinstance(value, str):
-            masked, found = rule_mask(value)
-            hits.extend(found)
-            if needs_model(masked):
-                prose.append(masked)
-            return masked
+            return rule(value, ask)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            masked = rule(str(value), False)
+            return value if masked == str(value) else masked
         return value
 
     masked = rules(packet, top=True)
-    spans, calls, failure = (_model_spans(prose, port, started + seconds, wait) if prose
-                             else (set(), 0, None))
+    try:
+        "\n".join(prose).encode("utf-8")
+    except UnicodeEncodeError:
+        patterns, calls, failure = {}, 0, "invalid_text"
+    else:
+        patterns, calls, failure = (_model_spans(prose, port, started + seconds, wait) if prose
+                                    else ({}, 0, None))
 
     def model(value, top=False):
         if isinstance(value, dict):
-            return {key: item if top and key in skip else model(item) for key, item in value.items()}
+            return {model(key): item if top and key in skip else model(item) for key, item in value.items()}
         if isinstance(value, list):
             return [model(item) for item in value]
-        return _apply(value, spans) if isinstance(value, str) else value
+        return _apply(value, patterns.values()) if isinstance(value, str) else value
 
-    return {"packet": model(masked, top=True) if spans else masked, "send_allowed": failure is None,
-            "failure": failure, "rule_hits": hits, "model_spans": len(spans), "model_calls": calls,
+    return {"packet": model(masked, top=True) if patterns and failure is None else masked,
+            "send_allowed": failure is None, "failure": failure, "rule_hits": hits,
+            "model_spans": len(patterns), "model_calls": calls,
             "elapsed_ms": round((monotonic() - started) * 1000)}
+
+
+def record(result):
+    """The part of a redaction result that a review record keeps."""
+    return {key: result[key] for key in ("model_calls", "elapsed_ms", "failure")}

@@ -105,6 +105,17 @@ class ReviewerBounds(unittest.TestCase):
             log_analysis.ask_free(config, {}, "OK", [1])
         self.assertEqual(run.call_args.args[0], [sys.executable, str(BUNDLED), self.opencode])
 
+    def test_review_records_keep_the_redaction_cost(self):
+        config = {"provider": "opencode", "argv": [self.python, str(BUNDLED), self.opencode, "--console"]}
+        redaction = {"model_calls": 1, "elapsed_ms": 820, "failure": "http_500"}
+        reply = {"outcome": "denied", "reason": "redaction_unavailable", "redaction": redaction}
+        with patch.object(log_analysis, "run_bounded", return_value=("0", json.dumps(reply).encode())):
+            stage, verified = log_analysis.ask_free(config, {}, "OK", [1])
+        self.assertEqual((stage["reason"], stage["redaction"], verified), ("redaction_unavailable", redaction, False))
+        with patch.object(runner, "invoke", return_value=("0", reply, None)):
+            entry = runner.review(config, {})
+        self.assertEqual((entry["reason"], entry["redaction"]), ("redaction_unavailable", redaction))
+
 
 class BlockedBeforeStart(unittest.TestCase):
     """Copilot, Grok and Antigravity reach the harness only through adapters; none starts."""

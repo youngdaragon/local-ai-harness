@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -72,7 +73,7 @@ class ModelPass(FakeGuardModel):
         self.assertEqual(self.ollama.calls, [])
 
     def test_the_model_masks_what_rules_missed_and_only_exact_spans_count(self):
-        self.spans = ["김서윤", "invented name", "[EMAIL]"]
+        self.spans = ["김서윤", "[EMAIL]", "님"]
         result = redact.redact("고객 김서윤 님(jiwoo@example.com)이 주문 ORD-0042 환불 요청", port=self.ollama.port)
         self.assertTrue(result["send_allowed"])
         self.assertEqual(result["model_calls"], 1)
@@ -84,6 +85,61 @@ class ModelPass(FakeGuardModel):
         self.assertEqual(body["model"], redact.MODEL)
         self.assertIs(body["think"], False)
         self.assertNotIn("jiwoo@example.com", json.dumps(body, ensure_ascii=False))
+
+    def test_a_span_the_text_does_not_hold_keeps_the_text_from_leaving(self):
+        # The model saw a name but copied it wrong; masking the rest would still send the name.
+        self.spans = ["김 서윤"]
+        result = redact.redact("고객 김서윤 님 환불 요청", port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"]), (False, "unmatched_span"))
+
+    def test_a_span_differing_only_in_whitespace_is_masked(self):
+        self.spans = ["서울시 강남구 테헤란로 12"]
+        result = redact.redact("주소: 서울시  강남구\n테헤란로 12 로 보내주세요", port=self.ollama.port)
+        self.assertTrue(result["send_allowed"])
+        for part in ("강남구", "테헤란로"):
+            self.assertNotIn(part, result["text"])
+        self.assertIn("보내주세요", result["text"])
+
+    def test_overlapping_spans_are_both_masked(self):
+        self.spans = ["박도현 서울시", "서울시 강남구 테헤란로"]
+        result = redact.redact("수령인 박도현 서울시 강남구 테헤란로 배송", port=self.ollama.port)
+        self.assertTrue(result["send_allowed"])
+        for part in ("박도현", "서울시", "강남구", "테헤란로"):
+            self.assertNotIn(part, result["text"])
+        self.assertIn("배송", result["text"])
+
+    def test_a_span_across_two_fields_keeps_the_packet_from_leaving(self):
+        self.spans = ["박도현\n강남구"]
+        result = redact.redact_packet({"a": "메모 박도현", "b": "강남구 주소"}, port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"]), (False, "unmatched_span"))
+
+    def test_a_late_answer_keeps_the_text_from_leaving(self):
+        def slow(body):
+            time.sleep(1.5)
+            return {"model": body["model"], "done": True, "done_reason": "stop", "prompt_eval_count": 5,
+                    "eval_count": 5, "message": {"content": json.dumps({"spans": []})}}
+        self.spans = slow
+        result = redact.redact("고객 메모 환불 요청", port=self.ollama.port, seconds=1)
+        self.assertEqual((result["send_allowed"], result["failure"]), (False, "timeout"))
+
+    def test_text_that_cannot_be_encoded_is_not_sent(self):
+        result = redact.redact("고객 \ud800 메모", port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"], result["model_calls"]),
+                         (False, "invalid_text", 0))
+        self.assertEqual(self.ollama.calls, [])
+
+    def test_a_gpu_queue_failure_keeps_the_text_from_leaving(self):
+        with patch.dict(os.environ, {"HARNESS_GPU_QUEUE": "relative/queue"}):
+            result = redact.redact("고객 김서윤 님 환불 요청", port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"], result["model_calls"]),
+                         (False, "invalid_gpu_queue", 0))
+
+    def test_failed_calls_and_time_are_recorded(self):
+        self.spans = lambda body: 500
+        result = redact.redact("고객 김서윤 님 환불 요청", port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["model_calls"]), (False, 1))
+        self.assertIsInstance(result["elapsed_ms"], int)
+        self.assertGreater(result["elapsed_ms"], 0)
 
     def test_any_model_failure_keeps_the_text_from_leaving(self):
         failures = {
@@ -121,6 +177,16 @@ class ModelPass(FakeGuardModel):
                   "records": [[3, "OK"], [7, "FAILED"]], "evidence": {"status": "UPSTREAM_TIMEOUT"}}
         result = redact.redact_packet(packet, skip=("task", "criteria"), port=self.ollama.port)
         self.assertEqual((result["packet"], result["model_calls"]), (packet, 0))
+
+    def test_keys_numbers_and_harness_fields_still_pass_the_rules(self):
+        packet = {"criteria": f"Check with {API_KEY}", "notes": {"jiwoo@example.com": "OK"},
+                  "amount": 4532761290384417, "count": 3}
+        result = redact.redact_packet(packet, skip=("criteria",), port=self.ollama.port)
+        sent = json.dumps(result["packet"], ensure_ascii=False)
+        for secret in (API_KEY, "jiwoo@example.com", "4532761290384417"):
+            self.assertNotIn(secret, sent)
+        self.assertEqual((result["packet"]["count"], result["model_calls"]), (3, 0))
+        self.assertTrue(result["packet"]["criteria"].startswith("Check with "))
 
     def test_packet_values_are_masked_and_the_structure_is_kept(self):
         self.spans = ["박도현"]
@@ -162,6 +228,15 @@ class ConsoleReview(FakeGuardModel):
         outcome, backend = self.review({"task": "review", "artifact": {"note": "수령인 박도현"}})
         self.assertEqual((outcome["outcome"], outcome["reason"]), ("denied", "redaction_unavailable"))
         backend.assert_not_called()
+        self.assertEqual((outcome["redaction"]["model_calls"], outcome["redaction"]["failure"]),
+                         (1, "http_500"))
+
+    def test_the_review_reply_records_the_redaction_cost(self):
+        self.spans = ["박도현"]
+        outcome, _ = self.review({"task": "review", "artifact": {"note": "수령인 박도현"}})
+        self.assertEqual(outcome["redaction"]["model_calls"], 1)
+        self.assertIsNone(outcome["redaction"]["failure"])
+        self.assertIsInstance(outcome["redaction"]["elapsed_ms"], int)
 
 
 if __name__ == "__main__":

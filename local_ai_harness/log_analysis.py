@@ -88,6 +88,16 @@ def stage(reason, elapsed_ms=0, calls=0):
     }
 
 
+def redaction_record(value):
+    """The cost of masking a review packet, as an adapter reports it."""
+    if not (isinstance(value, dict) and value.keys() == {"model_calls", "elapsed_ms", "failure"}
+            and all(isinstance(value[key], int) and not isinstance(value[key], bool) and value[key] >= 0
+                    for key in ("model_calls", "elapsed_ms"))
+            and (value["failure"] is None or isinstance(value["failure"], str))):
+        raise ValueError("invalid redaction record")
+    return value
+
+
 def elapsed(start):
     return round((monotonic() - start) * 1000, 2)
 
@@ -298,9 +308,11 @@ def ask_free(config, packet, decision, lines):
         response = strict_json(data)
         if (not isinstance(response, dict) or set(response) - {
                 "outcome", "result", "input_tokens", "output_tokens", "provider_observation",
-                "reason", "model", "model_source",
+                "reason", "model", "model_source", "redaction",
         }):
             raise ValueError("invalid adapter reply")
+        if "redaction" in response:
+            metrics["redaction"] = redaction_record(response["redaction"])
         observation = review_observation(response)
         metrics["provider_observation"] = observation
         for key in ("input_tokens", "output_tokens"):

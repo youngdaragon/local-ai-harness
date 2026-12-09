@@ -97,9 +97,12 @@ def review(executable, packet, console):
         # Only the console model leaves this machine. Nothing is sent unless redaction finishes.
         masked = redact.redact_packet(packet, skip=HARNESS_FIELDS, port=LOCAL_PORT,
                                       seconds=max(0.0, deadline - monotonic()))
+        redaction = {"redaction": redact.record(masked)}
         if not masked["send_allowed"]:
-            return {"outcome": "denied", "reason": "redaction_unavailable", **model_details}
+            return {"outcome": "denied", "reason": "redaction_unavailable", **model_details, **redaction}
         packet = masked["packet"]
+    else:
+        redaction = {}
     log_outcome = packet.get("task") == "log_outcome"
     instructions = (
         'Check the normalized records. Return only {"decision":"OK"|"FAILED"|"UNKNOWN","evidence_lines":[...]}. '
@@ -112,7 +115,7 @@ def review(executable, packet, console):
     from local_ai_harness.providers import gateway
     try:
         if monotonic() >= deadline:
-            return {"outcome": "denied", "reason": "timeout", **model_details}
+            return {"outcome": "denied", "reason": "timeout", **model_details, **redaction}
         with gateway.call(model, "review evidence using OpenCode", policy="free_console" if console else "fixed_local"):
             # The local model shares the GPU with every other harness call; the console model does not.
             queue = nullcontext() if console else gpu_queue.slot(
@@ -130,10 +133,10 @@ def review(executable, packet, console):
                     gpu_queue.keep_briefly(LOCAL_MODEL, LOCAL_PORT, fetch=local_json,
                                            timeout=min(gpu_queue.CATALOG_TIMEOUT, remaining - 0.5))
     except UpstreamFailure as error:
-        return {"outcome": "denied", "reason": str(error), **model_details}
+        return {"outcome": "denied", "reason": str(error), **model_details, **redaction}
     texts, errors, seen_steps, seen_errors = [], [], set(), set()
     observation = {**model_details, "errors": errors, "input_tokens": None, "output_tokens": None}
-    details = {"provider_observation": observation}
+    details = {"provider_observation": observation, **redaction}
     terminal_error = None
     diagnostics = []
     for line in output.splitlines():

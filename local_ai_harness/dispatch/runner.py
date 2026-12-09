@@ -228,8 +228,14 @@ def review(config, packet):
         reason = "missing_revision_reason"
     elif outcome != "revise" and reason not in REVIEW_DIAGNOSTICS:
         reason = None
-    return {"provider": config["provider"], "outcome": outcome, "reason": reason,
-            "elapsed_ms": ms, "provider_observation": review_observation(answer)}
+    entry = {"provider": config["provider"], "outcome": outcome, "reason": reason,
+             "elapsed_ms": ms, "provider_observation": review_observation(answer)}
+    if "redaction" in answer:
+        try:
+            entry["redaction"] = log_analysis.redaction_record(answer["redaction"])
+        except ValueError:
+            entry.update(outcome="failed", reason="invalid_output")
+    return entry
 
 
 def run_job(path, job, reviewers, resume, retry, use_jev):
