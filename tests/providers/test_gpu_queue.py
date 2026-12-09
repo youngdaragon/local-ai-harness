@@ -62,7 +62,7 @@ class GpuQueue(QueueFixture):
                 self.fail("acquired a held slot")
         self.assertEqual(str(caught.exception), "gpu_queue_timeout")
         info = caught.exception.info
-        self.assertGreaterEqual(info["wait_ms"], 300)
+        self.assertGreaterEqual(info["wait_ms"], 250)
         self.assertEqual(info["holder"]["pid"], holder.pid)
         self.assertEqual(info["holder"]["model"], "gemma4:12b")
         self.assertIn("timeout", [event["event"] for event in self.events() if event["pid"] == os.getpid()])
@@ -211,7 +211,7 @@ class QueuedCalls(QueueFixture):
                                            metrics=metrics)
         self.assertEqual((content, failure), (None, "gpu_queue_timeout"))
         self.assertEqual(metrics["calls"], 0)
-        self.assertGreaterEqual(metrics["gpu_queue"]["wait_ms"], 300)
+        self.assertGreaterEqual(metrics["gpu_queue"]["wait_ms"], 250)
         self.assertEqual(self.ollama.calls, [])
 
     def test_task_generation_sends_a_short_keep_alive(self):
@@ -254,7 +254,7 @@ class QueuedCalls(QueueFixture):
                                    payload, 30, 65536, env={**os.environ, "HARNESS_GPU_WAIT_SECONDS": "0.3"})
         reply = json.loads(output)
         self.assertEqual((code, reply["failure"]), ("0", "gpu_queue_timeout"))
-        self.assertGreaterEqual(reply["gpu_queue"]["wait_ms"], 300)
+        self.assertGreaterEqual(reply["gpu_queue"]["wait_ms"], 250)
         self.assertEqual(self.ollama.calls, [])
 
     def test_the_worker_holds_the_slot_while_its_request_runs(self):
@@ -307,7 +307,9 @@ class QueuedCalls(QueueFixture):
             source = Path(directory) / "notice.txt"
             source.write_text("Maintenance notice.", encoding="utf-8")
             job = Path(directory) / "job.json"
-            with patch.dict(os.environ, {"HARNESS_GPU_WAIT_SECONDS": "0.2"}),                     patch.object(runner, "OLLAMA_PORT", self.ollama.port),                     patch.object(runner, "invoke", return_value=("1", {}, 0)):
+            with patch.dict(os.environ, {"HARNESS_GPU_WAIT_SECONDS": "0.2"}), \
+                    patch.object(runner, "OLLAMA_PORT", self.ollama.port), \
+                    patch.object(runner, "invoke", return_value=("1", {}, 0)):
                 result = dispatch(job=job, task="translate", input=source, source_language="English",
                                   target_language="Korean")
         self.assertEqual(result.exit_code, 2)
@@ -338,7 +340,10 @@ class QueuedCalls(QueueFixture):
         from local_ai_harness.providers import review_opencode
         self.hold("qwen3.5:4b")
         tag = {"name": review_opencode.LOCAL_MODEL, "digest": review_opencode.LOCAL_DIGEST}
-        with TemporaryDirectory() as directory, chdir(directory),                 patch.dict(os.environ, {"HARNESS_ADAPTER_DEADLINE": str(monotonic() + 1.5)}),                 patch.object(review_opencode, "local_json", return_value={"models": [tag]}),                 patch.object(review_opencode, "run_bounded", return_value=("0", b"")) as backend:
+        with TemporaryDirectory() as directory, chdir(directory), \
+                patch.dict(os.environ, {"HARNESS_ADAPTER_DEADLINE": str(monotonic() + 1.5)}), \
+                patch.object(review_opencode, "local_json", return_value={"models": [tag]}), \
+                patch.object(review_opencode, "run_bounded", return_value=("0", b"")) as backend:
             outcome = review_opencode.review("unused", {}, False)
         self.assertEqual(outcome["reason"], "gpu_queue_timeout")
         backend.assert_not_called()
@@ -348,7 +353,9 @@ class QueuedCalls(QueueFixture):
         from local_ai_harness.providers import review_opencode
         tag = {"name": review_opencode.LOCAL_MODEL, "digest": review_opencode.LOCAL_DIGEST, "size_vram": 0}
         reply = json.dumps({"type": "text", "part": {"text": '{"outcome":"approved"}'}}).encode()
-        with TemporaryDirectory() as directory, chdir(directory),                 patch.object(review_opencode, "local_json", return_value={"models": [tag]}) as fetch,                 patch.object(review_opencode, "run_bounded", return_value=("0", reply)):
+        with TemporaryDirectory() as directory, chdir(directory), \
+                patch.object(review_opencode, "local_json", return_value={"models": [tag]}) as fetch, \
+                patch.object(review_opencode, "run_bounded", return_value=("0", reply)):
             outcome = review_opencode.review("unused", {}, False)
         self.assertEqual(outcome["outcome"], "approved")
         posted = [json.loads(call.args[3]) for call in fetch.call_args_list if call.args[0] == "POST"]

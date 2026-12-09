@@ -225,16 +225,18 @@ def slot(model, port, *, role, wait=None, fetch=local_json):
                 raise UpstreamFailure("gpu_queue_unavailable") from error
             while True:
                 _waiting_hook()
-                waited = monotonic() - started
-                sleep(min(POLL_SECONDS, max(0.0, limit - waited)))
-                # Check the limit before trying again, so a lock freed after the limit is not taken.
-                waited = monotonic() - started
-                if waited >= limit:
+                remaining = limit - (monotonic() - started)
+                # Retry only when a whole poll interval fits before the limit, so a lock freed at or
+                # after the limit is never taken, even with a coarse clock.
+                if remaining <= POLL_SECONDS:
+                    sleep(max(0.0, remaining))
+                    waited = monotonic() - started
                     info = {"device": "gpu", "wait_ms": round(waited * 1000),
                             "holder": _read_json(directory / "holder.json")}
                     _record(directory, "timeout", model=model, role=role, wait_ms=info["wait_ms"],
                             holder=info["holder"])
                     raise GpuQueueTimeout(info)
+                sleep(POLL_SECONDS)
                 if _try_lock(lock):
                     break
             marker.close()
