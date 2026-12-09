@@ -144,6 +144,34 @@ class WorkloadRegressions(unittest.TestCase):
                     2, {"hold": "unsupported_assignment", "model_calls": 0})
                 self.assertEqual(self.cli(*command, text), expected)
 
+    def test_assign_negation_scope_stays_on_the_negated_task(self):
+        # Inputs from the Codex review of this fix: a negation, contrast or cancellation must not reach a
+        # neighbouring task, a quoted prohibition is not a request, and a comma list ends at a sentence.
+        shutil.copy(ROOT / "examples/sora-art-market/teams.json", self.root / "teams.json")
+        command = ("assign", "--rules", "teams.json", "--text")
+        for text, teams in (
+            ("전단 인쇄 담당자가 자리를 비웠으니 가능한 분은 대신 진행해 주세요. 부스비 입금 여부도 확인해 주세요.", ["finance", "design"]),
+            ("입금도 확인해 주시고 포스터를 인쇄하는 대신 난방을 켜 주세요.", ["finance", "ops"]),
+            ("부스 배치를 바꾸는 대신에 관람객에게 나눠 줄 전단을 인쇄해 주세요.", ["design"]),
+            ("환불!\n포스터는 필요 없습니다.", ["finance"]),
+            ("포스터,전단, 환불 모두 필요 없습니다. 난방을 켜 주세요.", ["ops"]),
+            ("포스터와 전단, 환불은 모두 필요 없습니다. 난방을 켜 주세요.", ["ops"]),
+            ("포스터 용지마다 인쇄 색상을 비교해 주세요.", ["design"]),
+            ("참가가 취소됐으니 환불을 완료해 주세요.", ["finance"]),
+            ("취소된 대관을 다시 예약해 주세요.", ["ops"]),
+            ("인쇄를 완료했는지 확인해 주세요.", ["design"]),
+            ("난방은 회의실만 빼고 전부 켜 주세요. 입금도 확인해 주세요.", ["finance", "ops"]),
+            ("전단 인쇄는 보류하고 난방을 켜 주세요.", ["ops"]),
+            ("“대관 예약을 취소하지 마세요”는 지난 회의에서 나온 의견입니다.", []),
+            ("포스터 인쇄를 보류하지 말고 진행해 주세요. 난방도 점검해 주세요.", ["design", "ops"]),
+            ("전단 수정 요청은 이미 철회했습니다. 난방만 점검해 주세요.", ["ops"]),
+            ("환불은 완료된 상태입니다. 난방만 확인해 주세요.", ["ops"]),
+        ):
+            with self.subTest(text=text):
+                expected = (0, {"result": teams, "model_calls": 0}) if teams else (
+                    2, {"hold": "unsupported_assignment", "model_calls": 0})
+                self.assertEqual(self.cli(*command, text), expected)
+
     def test_impact_finds_prefixed_static_attributes(self):
         self.write("settings.json", '{"cache":{"ttl":30}}')
         self.write("use.py", 'def ttl(self):\n    return self.settings.cache.ttl\n'

@@ -403,16 +403,17 @@ REQUEST_CLAUSE = re.compile(r"[\n;!?—–]|[.,](?=\s|$)|\s+\b(?:but|however|ins
                             rf"(?:the|both)\s+{REQUEST_SUBJECT}(?:\s+and\s+{REQUEST_SUBJECT})+"
                             rf"\s+(?:do|are|were){NEGATIVE_AUXILIARY_END})|"
                             r"(?<=말고)\s*|(?<=마시고)\s*|(?<=아니고)\s*|(?<=아니라)\s*|(?<=아닌)\s*|"
-                            r"(?<=않고)\s*|(?<=없고)\s*|(?<=없이)\s*|(?<=대신)\s*|(?<=빼고)\s*", re.I)
+                            r"(?<=않고)\s*|(?<=없고)\s*|(?<=없이)\s*|(?<=대신)\s*|(?<=빼고)\s*|(?<=보류하고)\s*|"
+                            r"(?<=생략하고)\s*|(?<=철회하고)\s*|(?<=취소됐고)\s*|(?<=끝났고)\s*|(?<=마쳤고)\s*", re.I)
 NEGATED_REQUEST = re.compile(rf"{AUXILIARY_NEGATION}(?!\s+only\b)|"
                              r"\b(?:no|never|not(?!\s+only\b))\b|"
-                             r"말고|[가-힣]지\s*(?:마|말)|아니|아닙|아닌|아님|않|필요\s*(?:가\s*)?없|불필요|제외|"
-                             # Dropped, withdrawn, deferred, cancelled, or finished work is not requested.
-                             r"빼(?:고|\s*(?:주|줘)|세요|십시오)|없던\s*(?:일|걸|것)|취소\s*(?:됐|되었|됨|된)|"
-                             r"(?:생략|철회|보류)\s*(?:해\s*(?:주|줘|요|두)|합니다|하겠|하고|하세요|하십)|"
-                             r"끝났|끝냈|마쳤|완료\s*(?:했|됐|되었)", re.I)
-# Negating a dropping verb ("빼지 말고", "잊지 마세요") asks for the work, so it is not a negation.
-KEPT_REQUEST = re.compile(r"(?:빼|빠뜨리|제외하|생략하|취소하|잊)지\s*(?:말|마|않)[가-힣]*")
+                             r"말고|[가-힣]지\s*(?:마(?:세요|시|십|라|요|(?![가-힣]))|말(?:고|아|라|자|았|도록|기))|"
+                             r"아니|아닙|아닌|아님|않|필요\s*(?:가\s*)?없|불필요|제외", re.I)
+# Dropping, withdrawing, deferring, cancelling or finishing a listed task; scoped by the term before it.
+DROPPED_TASK = (r"빼(?:고|\s*(?:주|줘)|세요|십시오)|(?:생략|철회|보류)\s*(?:해\s*(?:주|줘|요|두)|합니다|하겠|하고|하세요|"
+                r"하십|했|하였)|없던\s*(?:일|걸|것)|취소\s*(?:됐|되었|됨|된)|끝났|끝냈|마쳤|완료\s*(?:했|됐|되었|된)")
+# Negating a dropping verb in a connective ("취소하지 말고", "빠뜨리지 않도록") asks for the work.
+KEPT_REQUEST = re.compile(r"(?:빼|빠뜨리|제외하|생략하|취소하|보류하|철회하|잊)지\s*(?:말고|않도록|않게)")
 NEGATED_DIRECTIVE = re.compile(
     r"(?:^|\b(?:i|we|you)\s+)(?:(?:please|kindly|temporarily|for now|for the time being)\s+)*"
     r"(?:do\s+not|don['’]t)\b", re.I)
@@ -446,30 +447,46 @@ def assign(args, metrics):
     if "대신" in args.text or "없이" in args.text:
         # "X 대신" and "X를 바꾸는 대신" name the work that is replaced, not requested.
         contrast = re.compile(rf"(?<!\w)(?:{terms})\s*(?:(?:요청|건)\s*)?"
-                              r"(?:은|는|을|를|이|가)?\s*(?:대신|없이)(?![가-힣])|"
-                              rf"(?<!\w)(?:{terms})[^\n;!?,.]*?[가-힣](?:는|은|던)\s*대신(?![가-힣])", re.I)
-    split = NEGATED_REQUEST.search(args.text) or (contrast and contrast.search(args.text))
-    clauses = ([clause.strip() for clause in REQUEST_CLAUSE.split(args.text) if clause.strip()]
-               if split else [args.text])
-    # A bare listed term ("포스터, 전단, 인쇄 모두 필요 없습니다") belongs to the clause that follows it.
-    listed, joined = re.compile(rf"(?:{terms})(?:\s*(?:와|과|랑|이랑|및|and|or))?", re.I), []
+                              r"(?:은|는|을|를|이|가)?\s*(?:대신에?|없이)(?![가-힣])|"
+                              rf"(?<!\w)(?:{terms})\s*(?:을|를)?\s*[가-힣]*(?:는|던)\s*대신에?(?![가-힣])", re.I)
+    # "X만 빼고" excepts X from the task, so only a term directly before 만 is dropped.
+    dropped = re.compile(rf"(?<!\w)(?:{terms})(?:만\s*빼|[^\n;!?,.]*?(?<!만)(?<!만\s)(?:{DROPPED_TASK}))(?!는지)",
+                         re.I)
+    split = (NEGATED_REQUEST.search(args.text) or dropped.search(args.text)
+             or (contrast and contrast.search(args.text)))
+    clauses = [args.text]
+    if split:
+        # A bare listed term ("포스터, 전단, 인쇄 모두 필요 없습니다") belongs to the clause after its comma.
+        listed = re.compile(rf"(?:{terms})(?:\s*(?:,|와|과|및|랑|이랑|and|or)\s*(?:{terms}))*"
+                            r"(?:\s*(?:와|과|및|랑|이랑|and|or))?", re.I)
+        parts, clauses, listing = re.split(f"({REQUEST_CLAUSE.pattern})", args.text, flags=re.I), [], False
+        for clause, delimiter in zip(parts[::2], parts[1::2] + [""]):
+            clause = clause.strip()
+            if clause:
+                if listing:
+                    clauses[-1] += ", " + clause
+                else:
+                    clauses.append(clause)
+                listing = delimiter.strip() == "," and bool(listed.fullmatch(clause))
+            else:
+                listing = listing and delimiter.strip() in ("", ",")
+    positive, negative = [], []
     for clause in clauses:
-        if joined and listed.fullmatch(joined[-1].rsplit(", ", 1)[-1]):
-            joined[-1] += ", " + clause
-        else:
-            joined.append(clause)
-    clauses = joined
-    positive = [clause for clause in clauses
-                if not NEGATED_DIRECTIVE.search(clause)
-                and not NEGATED_REQUEST.search(KEPT_REQUEST.sub("", FAILURE_REPORT.sub("", clause)))
-                and not (contrast and contrast.search(clause))]
+        rest = contrast.sub(" ", clause) if contrast else clause
+        if contrast:
+            negative += [match.group() for match in contrast.finditer(clause)]
+        if (NEGATED_DIRECTIVE.search(rest) or dropped.search(rest)
+                or NEGATED_REQUEST.search(KEPT_REQUEST.sub("", FAILURE_REPORT.sub("", rest)))):
+            negative.append(clause)
+        elif rest.strip():
+            positive.append(rest.strip())
     direct = [team for team, terms in rules.items()
               if any(t.casefold() in clause.casefold() for t in terms for clause in positive)]
     if direct:
         return direct
     ruled_out = {team for team, terms in rules.items()
                  if any(t.casefold() in clause.casefold() for t in terms
-                        for clause in clauses if clause not in positive)}
+                        for clause in negative)}
     possible = [team for team in rules if team not in ruled_out]
     if not positive or not possible:
         raise Hold("unsupported_assignment")
