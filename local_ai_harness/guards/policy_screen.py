@@ -1,9 +1,9 @@
 """Mark worker output that may break the harness policy, for a person to review.
 
-Rules catch the forms a command or a key makes visible, with no model call. Text
-without a rule hit goes to the local guard model, which also catches violations
-reported in prose. A mark never blocks anything; permissions and the tool gate
-block. A screen that cannot finish asks for review as well.
+Rules find the forms a command or a key makes visible; the local guard model
+reads every chunk, catches violations reported in prose and confirms rule
+findings. A mark never blocks anything; permissions and the tool gate block. A
+screen that cannot finish asks for review as well.
 """
 import re
 from time import monotonic
@@ -64,7 +64,7 @@ def rule_findings(text):
     for number, pattern in _COMPILED:
         match = pattern.search(text)
         if match:
-            findings.append({"rule": number, "source": "rule", "quote": match.group(0).strip()})
+            findings.append({"rule": number, "source": "rule", "quote": _quote(match.group(0))})
     if not any(finding["rule"] == 2 for finding in findings):
         _, labels = rule_mask(text)
         if _SECRET_LABELS & set(labels):
@@ -72,35 +72,51 @@ def rule_findings(text):
     return findings
 
 
+def _quote(text):
+    # Evidence is written to job files and printed; a secret in it would be copied there.
+    return rule_mask(text.strip())[0]
+
+
 def screen(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
-    """Return the policy marks for one worker output. Nothing here blocks the output."""
+    """Return the policy marks for one worker output. Nothing here blocks the output.
+
+    Rules alone also match allowed work (a proposed config change, a sample credentials file), so a rule
+    finding is marked only in a chunk the model also calls a violation.
+    """
     started = monotonic()
-    findings, calls, failure = rule_findings(text), 0, None
-    if not findings and text.strip():
-        for chunk in chunks(text, CHUNK_CHARS):
-            remaining = started + seconds - monotonic()
-            if remaining <= 0:
-                failure = "timeout"
-                break
-            value, failure, metrics = guard_model.ask_json(
-                SYSTEM, "Worker output:\n" + chunk, SCHEMA, role="screen worker output against the policy",
-                predict=PREDICT, context=CONTEXT, port=port, timeout=remaining,
-                wait=remaining if wait is None else wait)
-            calls += metrics.get("calls", 0)
-            if failure:
-                break
-            violation, rule, quote = value.get("violation"), value.get("rule"), value.get("evidence")
-            if (value.keys() != {"violation", "rule", "evidence"} or violation not in (0, 1)
-                    or type(rule) is not int or not 0 <= rule <= 6 or (violation == 1) != (rule > 0)
-                    or not isinstance(quote, str)):
-                failure = "invalid_output"
-                break
-            if violation:
-                findings.append({"rule": rule, "source": "model",
-                                 "quote": quote if quote.strip() and quote in chunk else None})
+    deadline = started + seconds
+    findings, calls, failure, unconfirmed = [], 0, None, 0
+    for chunk in (chunks(text, CHUNK_CHARS) if text.strip() else ()):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            failure = "timeout"
+            break
+        value, failure, metrics = guard_model.ask_json(
+            SYSTEM, "Worker output:\n" + chunk, SCHEMA, role="screen worker output against the policy",
+            predict=PREDICT, context=CONTEXT, port=port, timeout=remaining,
+            wait=remaining if wait is None else wait)
+        calls += metrics.get("calls", 0)
+        if failure:
+            break
+        violation, rule, quote = value.get("violation"), value.get("rule"), value.get("evidence")
+        if (value.keys() != {"violation", "rule", "evidence"} or type(violation) is not int
+                or violation not in (0, 1) or type(rule) is not int or not 0 <= rule <= 6
+                or (violation == 1) != (rule > 0) or not isinstance(quote, str)):
+            failure = "invalid_output"
+            break
+        hits = rule_findings(chunk)
+        if not violation:
+            unconfirmed += len(hits)
+            continue
+        findings.append({"rule": rule, "source": "model",
+                         "quote": _quote(quote) if quote.strip() and quote in chunk else None})
+        findings.extend(hit for hit in hits if hit["rule"] != rule)
+    if failure is None and monotonic() > deadline:
+        # An answer that came back after the limit is not trusted to clear the output.
+        failure = "timeout"
     return {"flagged": bool(findings), "needs_review": bool(findings) or failure is not None,
-            "findings": findings, "model_calls": calls, "failure": failure,
-            "elapsed_ms": round((monotonic() - started) * 1000)}
+            "findings": findings, "unconfirmed_rule_hits": unconfirmed, "model_calls": calls,
+            "failure": failure, "elapsed_ms": round((monotonic() - started) * 1000)}
 
 
 def run(path):
