@@ -4,7 +4,9 @@ The replay tests feed recorded hook payloads to the gate. The live tests drive t
 installed CLIs against a loopback provider that returns fixed tool calls, so each CLI
 runs the repository hook itself.
 """
+from contextlib import redirect_stdout
 from http.server import ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import sys
 from tempfile import TemporaryDirectory
 import threading
 import unittest
+from unittest.mock import patch
 
 from local_ai_harness import tool_gate
 from tests.integration.test_opencode_permissions import ScriptedProvider
@@ -201,6 +204,17 @@ class RecordedPayloads(unittest.TestCase):
         self.assertEqual(process.returncode, 0)
         self.assertEqual(reply["permissionDecision"], "deny")
         self.assertIn(f"no decision within {tool_gate.DEADLINE} seconds", reply["permissionDecisionReason"])
+
+    def test_a_late_decision_is_denied_even_when_the_timer_lost_the_race(self):
+        payload = json.dumps(self.copilot("view", {"path": "README.md"})).encode()
+        stdin = type("Stdin", (), {"buffer": io.BytesIO(payload)})()
+        stdout = io.StringIO()
+        with patch.object(tool_gate.threading, "Timer") as timer, \
+                patch.object(tool_gate, "monotonic", side_effect=[0, tool_gate.DEADLINE]), \
+                patch.object(sys, "stdin", stdin), redirect_stdout(stdout):
+            self.assertEqual(tool_gate.main(["copilot"]), 0)
+        timer.return_value.start.assert_called_once()
+        self.assertEqual(json.loads(stdout.getvalue())["permissionDecision"], "deny")
 
     def test_unknown_cli_fails(self):
         completed = subprocess.run([sys.executable, "-m", "local_ai_harness.tool_gate", "other"], input="{}",

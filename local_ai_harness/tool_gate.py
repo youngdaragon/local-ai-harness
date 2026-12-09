@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sys
 import threading
+from time import monotonic
 
 ROOT = Path(__file__).resolve().parents[1]
 INPUT_LIMIT = 1 << 20
@@ -112,6 +113,7 @@ def main(argv=None):
         print("usage: python -m local_ai_harness.tool_gate copilot|grok", file=sys.stderr)
         return 2
     cli = argv[0]
+    start = monotonic()
     answered = threading.Lock()
 
     def give_up():
@@ -132,6 +134,8 @@ def main(argv=None):
     if not answered.acquire(blocking=False):
         threading.Event().wait()  # the watchdog is replying and ends the process
     watchdog.cancel()
+    if monotonic() - start >= DEADLINE:  # the timer fired late and lost the race
+        reason = f"no decision within {DEADLINE} seconds"
     if reason is not None:
         print(_reply(cli, reason), flush=True)
     return 0

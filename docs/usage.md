@@ -73,7 +73,7 @@ $env:HARNESS_OPENCODE_PERMISSIONS = "1"; python -m unittest tests.integration.te
 
 **두 훅 모두 폴더를 신뢰해야 동작합니다.** 신뢰하지 않은 폴더에서 `copilot -p`(`--trust-folder` 없음)와 `grok -p`(`--trust` 없음)가 훅 없이 도구를 실행하는 것을 설치본으로 확인했습니다. 대화형 Copilot은 신뢰하지 않으면 종료되고, 대화형 Grok은 `/hooks-trust`로 신뢰하기 전까지 훅을 건너뜁니다(각 CLI 문서 기준). 이 통제는 앱 수준이며 OS 경계가 아닙니다. 허용된 하네스 명령은 인자로 받은 경로를 직접 읽고 `--job` 파일이나 `.runs/`에 기록하며, 게이트는 그 경로를 제한하지 않습니다.
 
-`run --free-config`와 `dispatch --reviewers`의 어댑터는 임시 작업 디렉터리에서 실행되어 위 훅이 적용되지 않습니다. 그래서 하네스가 모든 도구를 거부하는 OpenCode 설정을 직접 쓰는 동봉 어댑터만 허용하고, Copilot·Grok·Antigravity를 부르는 어댑터는 시작 전에 차단합니다([선택 기능](#선택-기능)). 하네스가 Copilot·Grok을 띄우는 경로는 이것뿐이므로, 하네스가 폴더 신뢰 없는 `-p` 실행을 시작하는 일은 없습니다.
+`run --free-config`와 `dispatch --reviewers`의 어댑터는 임시 작업 디렉터리에서 실행되어 위 훅이 적용되지 않습니다. 그래서 하네스가 모든 도구를 거부하는 OpenCode 설정을 직접 쓰는 동봉 어댑터만 허용하고, Copilot·Grok·Antigravity를 부르는 어댑터는 시작 전에 차단합니다([선택 기능](#선택-기능)). 하네스가 Copilot·Grok을 띄우는 경로는 이것뿐이므로 하네스는 폴더 신뢰 없는 `-p` 실행을 시작하지 않습니다. 단, `opencode` 실행 파일은 절대 경로와 파일 이름만 확인하므로 그 자리에 다른 프로그램을 두면 막지 못합니다.
 
 설치된 CLI로 확인하려면 아래 시험을 실행하세요. 고정된 도구 호출을 돌려주는 루프백 공급자를 사용하므로 모델을 호출하지 않습니다.
 

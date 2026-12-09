@@ -222,7 +222,7 @@ def valid_free_config(config):
     return executable.is_absolute() and (os.name != "nt" or executable.suffix.lower() == ".exe")
 
 
-BUNDLED_REVIEWERS = (ROOT / "review_opencode.py", ROOT / "local_ai_harness" / "providers" / "review_opencode.py")
+BUNDLED_REVIEWER = ROOT / "review_opencode.py"
 REVIEWER_BLOCKED = "reviewer_tools_unbounded"
 
 
@@ -241,12 +241,16 @@ def bounded_reviewer_command(config):
     if not (script.is_absolute() and opencode.is_absolute()
             and opencode.name.casefold() == ("opencode.exe" if os.name == "nt" else "opencode")):
         return None
-    # The path must name the bundled file itself, not a link or copy that resolves to it.
-    for bundled in BUNDLED_REVIEWERS:
-        if (os.path.normcase(os.path.abspath(script)) == os.path.normcase(str(bundled))
-                and os.path.realpath(script) == os.path.realpath(bundled)):
-            return [sys.executable, str(bundled), *argv[2:]]
-    return None
+    # The path must name the bundled file itself, not a copy or a link anywhere on the way to it.
+    # ROOT is already resolved, so a link named review_opencode.py resolves somewhere else.
+    # Letter case must match exactly, and a path that cannot be resolved is refused.
+    try:
+        resolved = os.path.realpath(script, strict=True)
+    except OSError:
+        return None
+    if os.path.abspath(script) != str(BUNDLED_REVIEWER) or resolved != str(BUNDLED_REVIEWER):
+        return None
+    return [sys.executable, str(BUNDLED_REVIEWER), *argv[2:]]
 
 
 def ask_free(config, packet, decision, lines):

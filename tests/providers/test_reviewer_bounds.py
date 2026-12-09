@@ -31,11 +31,10 @@ class ReviewerBounds(unittest.TestCase):
         return log_analysis.bounded_reviewer_command({"provider": provider, "argv": list(argv)})
 
     def test_only_the_bundled_opencode_adapter_runs_with_this_python(self):
-        for script in (BUNDLED, ROOT / "local_ai_harness" / "providers" / "review_opencode.py"):
-            for extra in ([], ["--console"]):
-                with self.subTest(script=script, extra=extra):
-                    self.assertEqual(self.command("opencode", self.python, str(script), self.opencode, *extra),
-                                     [sys.executable, str(script), self.opencode, *extra])
+        for extra in ([], ["--console"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.command("opencode", self.python, str(BUNDLED), self.opencode, *extra),
+                                 [sys.executable, str(BUNDLED), self.opencode, *extra])
 
     def test_copies_links_other_adapters_and_changed_arguments_are_blocked(self):
         copy = self.base / "review_opencode.py"
@@ -50,6 +49,8 @@ class ReviewerBounds(unittest.TestCase):
             "copy elsewhere": ("opencode", self.python, str(copy), self.opencode),
             "linked folder": ("opencode", self.python, str(junction / "review_opencode.py"), self.opencode),
             "relative path": ("opencode", self.python, "review_opencode.py", self.opencode),
+            "package module": ("opencode", self.python, str(ROOT / "local_ai_harness" / "providers"
+                                                            / "review_opencode.py"), self.opencode),
             "extra argument": ("opencode", self.python, str(BUNDLED), self.opencode, "--model"),
             "console then more": ("opencode", self.python, str(BUNDLED), self.opencode, "--console", "x"),
             "not opencode": ("opencode", self.python, str(BUNDLED), str(self.base / f"grok{EXE}")),
@@ -63,6 +64,29 @@ class ReviewerBounds(unittest.TestCase):
         for name, (provider, *argv) in cases.items():
             with self.subTest(name):
                 self.assertIsNone(self.command(provider, *argv))
+
+    def test_a_link_at_the_bundled_location_is_blocked(self):
+        targets = {
+            "elsewhere": str(self.base / "elsewhere.py"),
+            "same name in other case": str(BUNDLED.with_name(BUNDLED.name.upper())),
+        }
+        for name, target in targets.items():
+            with self.subTest(name), patch.object(log_analysis.os.path, "realpath",
+                                                  lambda path, strict=False, target=target: target):
+                self.assertIsNone(self.command("opencode", self.python, str(BUNDLED), self.opencode))
+
+    def test_the_bundled_path_in_other_letter_case_is_blocked(self):
+        other = str(BUNDLED.with_name(BUNDLED.name.upper()))
+        self.assertIsNone(self.command("opencode", self.python, other, self.opencode))
+
+    def test_an_unresolvable_path_is_blocked(self):
+        # Like the real one on failure: without strict it hands the path back unchanged.
+        def resolve(path, strict=False):
+            if strict:
+                raise OSError("cannot resolve")
+            return str(path)
+        with patch.object(log_analysis.os.path, "realpath", resolve):
+            self.assertIsNone(self.command("opencode", self.python, str(BUNDLED), self.opencode))
 
     def test_review_stages_never_launch_a_blocked_adapter(self):
         config = {"provider": "copilot", "argv": [sys.executable, "-c", "print(1)"]}
