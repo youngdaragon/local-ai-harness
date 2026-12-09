@@ -10,6 +10,11 @@ from local_ai_harness.guards import policy_screen
 from tests.support.fake_ollama import FakeOllama
 
 
+def guard_model_module():
+    from local_ai_harness.guards import model
+    return model
+
+
 class Rules(unittest.TestCase):
     def test_visible_violations_are_marked_by_rules_alone(self):
         cases = {
@@ -48,6 +53,10 @@ class ModelScreen(unittest.TestCase):
         self.addCleanup(env.stop)
         self.verdict = {"violation": 0, "rule": 0, "evidence": ""}
         self.ollama = FakeOllama(self, tags=[policy_screen.guard_model.MODEL], reply=self.answer)
+        # Calls that leave out the port must reach the fake, never the real local Ollama.
+        port = patch.object(guard_model_module(), "PORT", self.ollama.port)
+        port.start()
+        self.addCleanup(port.stop)
 
     def answer(self, path, body):
         if callable(self.verdict):

@@ -5,8 +5,12 @@ MODEL = "gemma4:12b"
 PORT = 11434
 
 
-def ask_json(system, user, schema, *, role, predict, context, port=PORT, timeout=60, wait=None):
-    """Return (value, failure, metrics). `value` is the parsed JSON object, or None on any failure."""
+def ask_json(system, user, schema, *, role, predict, context, port=None, timeout=60, wait=None):
+    """Return (value, failure, metrics). `value` is the parsed JSON object, or None on any failure.
+
+    `port=None` means the local Ollama port, read at call time.
+    """
+    port = PORT if port is None else port
     from local_ai_harness.dispatch.task_runner import generate
     metrics = {}
     body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],

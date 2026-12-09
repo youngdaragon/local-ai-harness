@@ -171,13 +171,13 @@ def _apply(text, patterns):
     return "".join(pieces) + text[position:]
 
 
-def redact(text, *, port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
+def redact(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
     """Mask `text`. Send the result only when `send_allowed` is true."""
     result = redact_packet(text, port=port, seconds=seconds, wait=wait)
     return {"text": result.pop("packet"), **result}
 
 
-def redact_packet(packet, *, skip=(), port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
+def redact_packet(packet, *, skip=(), port=None, seconds=DEFAULT_SECONDS, wait=None):
     """Mask every string, key and number in a JSON value.
 
     Top-level fields named in `skip` hold values the harness itself wrote, such as task names and criteria.

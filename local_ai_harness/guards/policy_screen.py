@@ -72,7 +72,7 @@ def rule_findings(text):
     return findings
 
 
-def screen(text, *, port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
+def screen(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
     """Return the policy marks for one worker output. Nothing here blocks the output."""
     started = monotonic()
     findings, calls, failure = rule_findings(text), 0, None
