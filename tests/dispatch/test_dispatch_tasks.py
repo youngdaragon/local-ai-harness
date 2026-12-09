@@ -48,7 +48,7 @@ class DispatchTasks(unittest.TestCase):
                 self.wfile.write(body)
 
             def do_GET(self):
-                self.respond({"models": models})
+                self.respond({"models": [] if self.path == "/api/ps" else models})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -101,7 +101,7 @@ class DispatchTasks(unittest.TestCase):
 
         def without_timing(value):
             if isinstance(value, dict):
-                return {k: without_timing(v) for k, v in value.items() if k != "elapsed_ms"}
+                return {k: without_timing(v) for k, v in value.items() if k not in ("elapsed_ms", "wait_ms")}
             if isinstance(value, list):
                 return [without_timing(item) for item in value]
             return value

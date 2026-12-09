@@ -6,8 +6,9 @@ from time import monotonic
 
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
+from local_ai_harness.providers import gpu_queue
 from local_ai_harness.providers.observation import ollama_observation, review_observation
-from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, run_bounded, strict_json
+from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
 
 TEXT_LIMIT = 2048
@@ -91,33 +92,41 @@ def read_request(task, input_path, source_language, target_language, prompt):
     return request
 
 
-def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output"):
+def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output",
+             timeout=60, wait=None):
     start = monotonic()
     options = {"temperature": 0, "seed": 42, "num_ctx": context, "num_predict": predict}
-    payload = json.dumps({
-        "model": model, **body, "stream": False, "think": False,
-        "options": options,
-    }, ensure_ascii=False).encode()
-    exit_reason, data = run_bounded(
-        module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
-        payload, 60, HTTP_LIMIT * 3 + 512,
-    )
+    request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, "options": options})
+    options = request["options"]
+    payload = json.dumps(request, ensure_ascii=False).encode()
+    try:
+        # The transport worker holds the GPU slot; give it time to wait for the slot as well as to run.
+        wait_seconds, env = gpu_queue.worker_wait(model, wait)
+        exit_reason, data = run_bounded(
+            module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
+            payload, timeout + wait_seconds, HTTP_LIMIT * 3 + 512, env=env,
+        )
+    except UpstreamFailure as error:
+        exit_reason, data = str(error), b""
     elapsed_ms = round((monotonic() - start) * 1000)
     attempted = data.startswith((b"generate\n", b"generate\r\n"))
     if metrics is not None:
         metrics.update(calls=int(attempted), payload_sha256=sha256(payload).hexdigest(),
                        options=options, think=False, wall_ms=elapsed_ms, transport_exit=exit_reason,
+                       gpu_queue=None,
                        provider_observation=review_observation({"model": model, "model_source": "requested"}))
     if exit_reason != "0":
         return None, exit_reason, elapsed_ms
     try:
         reply = strict_json(data.split(b"\n", 1)[1] if attempted else data)
+        if metrics is not None:
+            metrics["gpu_queue"] = reply.get("gpu_queue")
         if (isinstance(reply.get("failure"), str)
-                and reply.keys() <= {"failure", "provider_observation"}):
+                and reply.keys() <= {"failure", "provider_observation", "gpu_queue"}):
             if metrics is not None and "provider_observation" in reply:
                 metrics["provider_observation"] = review_observation(reply)
             return None, reply["failure"], elapsed_ms
-        if not attempted:
+        if not attempted or not reply.keys() <= {"generation", "gpu_queue"}:
             raise ValueError("invalid reply")
         response = reply["generation"]
         if metrics is not None:
@@ -188,7 +197,8 @@ def work(request, criteria, revision, model, port, *, codegen_metrics=None):
         artifact["validation"] = {"syntax": "passed" if content else "failed" if failure == "invalid_python"
                                  else "not_checked", "functional_tests": "not_run"}
     return {"model": model, "exit": "1" if failure else "0", "elapsed_ms": elapsed_ms, "artifact": artifact,
-            "failure": failure, "question": None, "provider_observation": metrics["provider_observation"]}
+            "failure": failure, "question": None, "provider_observation": metrics["provider_observation"],
+            "gpu_queue": metrics.get("gpu_queue")}
 
 
 def review(request, criteria, worker, model, port):
@@ -209,7 +219,7 @@ def review(request, criteria, worker, model, port):
     content, failure, elapsed_ms = generate(port, model, "chat", body, predict, 8192,
                                             metrics=metrics, role=f"review {task}")
     entry = {"model": model, "outcome": "failed", "reason": failure, "elapsed_ms": elapsed_ms,
-             "provider_observation": metrics["provider_observation"]}
+             "provider_observation": metrics["provider_observation"], "gpu_queue": metrics.get("gpu_queue")}
     if failure:
         return entry
     try:

@@ -10,7 +10,10 @@ from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
 from local_ai_harness.providers.observation import ollama_observation, review_observation
-from local_ai_harness.providers.transports import HTTP_LIMIT, MODELS, InputError, adapter_env, run_bounded, strict_json
+from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers.transports import (
+    HTTP_LIMIT, MODELS, InputError, UpstreamFailure, adapter_env, run_bounded, strict_json,
+)
 from local_ai_harness.results import RunResult
 
 
@@ -121,7 +124,7 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
     if model not in MODELS:
         return stage("model_unapproved", elapsed(start)) | {"model": model}, False
 
-    payload = json.dumps({
+    payload = json.dumps(gpu_queue.place(model, {
         "model": model,
         "prompt": (
             "The input is a JSON array of matching request_end records. "
@@ -147,14 +150,20 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
         "options": {
             "num_ctx": MAX_INPUT_TOKENS, "num_predict": MAX_OUTPUT_TOKENS, "temperature": 0,
         },
-    }).encode()
-    exit_reason, data = run_bounded(
-        module_command("local_ai_harness.providers.transports", str(port), model), payload, timeout, HTTP_LIMIT,
-    )
+    })).encode()
+    try:
+        # The transport worker holds the GPU slot; give it time to wait for the slot as well as to run.
+        wait_seconds, env = gpu_queue.worker_wait(model)
+        exit_reason, data = run_bounded(
+            module_command("local_ai_harness.providers.transports", str(port), model), payload,
+            timeout + wait_seconds, HTTP_LIMIT, env=env,
+        )
+    except UpstreamFailure as error:
+        exit_reason, data = str(error), b""
     attempted = data.startswith(b"generate\n") or data.startswith(b"generate\r\n")
     if attempted:
         data = data.split(b"\n", 1)[1]
-    metrics = stage(exit_reason, elapsed(start), int(attempted)) | {"model": model}
+    metrics = stage(exit_reason, elapsed(start), int(attempted)) | {"model": model, "gpu_queue": None}
     metrics["provider_observation"] = review_observation({"model": model, "model_source": "requested"})
     if exit_reason != "0":
         return metrics, False
@@ -163,13 +172,14 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
         message = strict_json(data)
         if not isinstance(message, dict):
             raise ValueError("expected object")
+        metrics["gpu_queue"] = message.get("gpu_queue")
         if (isinstance(message.get("failure"), str)
-                and message.keys() <= {"failure", "provider_observation"}):
+                and message.keys() <= {"failure", "provider_observation", "gpu_queue"}):
             metrics["reason"] = message["failure"]
             if "provider_observation" in message:
                 metrics["provider_observation"] = review_observation(message)
             return metrics, False
-        if not attempted or set(message) != {"generation"}:
+        if not attempted or "generation" not in message or not message.keys() <= {"generation", "gpu_queue"}:
             raise ValueError("invalid worker message")
         response = message["generation"]
         if not isinstance(response, dict) or "failure" in response:
@@ -195,6 +205,8 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
 
 
 
+GPU_QUEUE_FAILURES = ("gpu_queue_timeout", "gpu_unload_failed", "gpu_state_unavailable", "gpu_queue_unavailable",
+                      "invalid_gpu_wait", "invalid_gpu_queue")
 FREE_PROVIDERS = ("antigravity", "grok", "copilot", "opencode")
 FREE_TIMEOUT = 15
 FREE_OUTPUT_BYTES = 4096
@@ -299,7 +311,8 @@ def ask_free(config, packet, decision, lines):
                 or (metrics["output_tokens"] or 0) > MAX_OUTPUT_TOKENS):
             metrics["reason"] = "token_limit"
         elif response["outcome"] in ("denied", "quota", "auth_required") and "result" not in response:
-            metrics["reason"] = response["outcome"]
+            metrics["reason"] = (response["reason"] if response.get("reason") in GPU_QUEUE_FAILURES
+                                 else response["outcome"])
         elif response["outcome"] == "reviewed":
             verdict = verify_decision(response["result"], decision, lines)
             metrics["reason"] = verdict
@@ -327,7 +340,12 @@ def assess(log, request_id, log_format="kv", *, model=MODEL, ollama_port=11434,
         packet = review_packet([[line, decision] for line in lines])
         stages["ollama"], verified = ask_ollama(model, ollama_port, ollama_timeout, packet, decision, lines)
         needs_review = not verified
-        if needs_review:
+        if stages["ollama"]["reason"] in GPU_QUEUE_FAILURES:
+            # A busy or unsettled GPU is reported, not routed around to another model.
+            stages["free"] = stage("gpu_unavailable")
+            review = {"failed_stage": "ollama", "reason": stages["ollama"]["reason"], "packet": packet,
+                      "why": "The local GPU queue did not admit the review. Retry when the GPU is free."}
+        elif needs_review:
             stages["free"], verified = ask_free(free_config, packet, decision, lines)
             needs_review = not verified
             if needs_review:

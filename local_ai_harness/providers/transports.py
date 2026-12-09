@@ -37,8 +37,17 @@ class InputError(Exception):
 
 
 def adapter_env():
-    keys = ("SYSTEMROOT", "WINDIR", "PATH", "HARNESS_LAYA_ROOT", "HARNESS_GATEWAY_TRACES")
-    return {key: os.environ[key] for key in keys if key in os.environ}
+    from local_ai_harness.providers import gpu_queue
+    keys = ("SYSTEMROOT", "WINDIR", "PATH", "HARNESS_LAYA_ROOT", "HARNESS_GATEWAY_TRACES", "HARNESS_GPU_WAIT_SECONDS")
+    # Adapters lack the variables that locate the user's state folder, so pass the queue folder itself.
+    env = {key: os.environ[key] for key in keys if key in os.environ}
+    try:
+        env["HARNESS_GPU_QUEUE"] = str(gpu_queue.queue_dir())
+    except UpstreamFailure:
+        # Pass the setting on as it is: a GPU call in the adapter reports it, a console call never reads it.
+        if "HARNESS_GPU_QUEUE" in os.environ:
+            env["HARNESS_GPU_QUEUE"] = os.environ["HARNESS_GPU_QUEUE"]
+    return env
 
 
 def approved_local_tag(tags, model, digest):
@@ -287,14 +296,24 @@ def ollama_worker():
         body = strict_json(payload)
         if not isinstance(body, dict) or body.get("model") != model or mode not in (None, "chat", "generate"):
             raise UpstreamFailure("model_mismatch")
+        from local_ai_harness.providers import gpu_queue
+        options = body.get("options")
+        if (body.get("keep_alive") != gpu_queue.KEEP_ALIVE
+                or gpu_queue.placement(model)["device"] == "cpu"
+                and not (isinstance(options, dict) and options.get("num_gpu") == 0)):
+            raise UpstreamFailure("placement_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
         endpoint = "/api/chat" if mode == "chat" else "/api/generate"
-        with gateway.call(model, role, policy="fixed_local"):
-            print("generate", flush=True)
-            generation = local_json("POST", port, endpoint, payload)
-        print(json.dumps({"generation": generation}))
+        # This process sends the request, so it holds the GPU slot for as long as the request can run.
+        with gpu_queue.slot(model, port, role=role) as queue:
+            with gateway.call(model, role, policy="fixed_local"):
+                print("generate", flush=True)
+                generation = local_json("POST", port, endpoint, payload)
+        print(json.dumps({"generation": generation, "gpu_queue": queue}))
     except UpstreamFailure as error:
         reply = {"failure": str(error)}
+        if getattr(error, "info", None):
+            reply["gpu_queue"] = error.info
         if error.provider_error:
             observation = review_observation({"model": model, "model_source": "requested"})
             observation["errors"].append(error.provider_error)

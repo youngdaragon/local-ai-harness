@@ -10,7 +10,10 @@ try {
     $pythonExe = (Get-Command python -CommandType Application | Select-Object -First 1).Source
     $gate = [Threading.Mutex]::new($false, 'Local\OrcaLocalWorkloadsGPU')
     try {
-        try { $null = $gate.WaitOne() } catch [Threading.AbandonedMutexException] {}
+        $waitSeconds = if ($env:HARNESS_GPU_TASK_WAIT_SECONDS) { [double]$env:HARNESS_GPU_TASK_WAIT_SECONDS } else { 1800 }
+        $acquired = $false
+        try { $acquired = $gate.WaitOne([TimeSpan]::FromSeconds($waitSeconds)) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (-not $acquired) { throw "GPU task queue wait exceeded $waitSeconds s: another harness task holds the GPU" }
         try {
             $ownerFile = Join-Path (Split-Path $ScriptPath) '.runs/gpu-active.txt'
             if (Test-Path -LiteralPath $ownerFile) { throw "Prior GPU task needs verification: $ownerFile" }

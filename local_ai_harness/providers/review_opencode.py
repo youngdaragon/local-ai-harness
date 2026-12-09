@@ -1,4 +1,5 @@
 """OpenCode v2 adapter for a pinned local model or an explicit free Console model."""
+from contextlib import nullcontext
 from http.client import HTTPException
 import json
 import os
@@ -6,12 +7,14 @@ from pathlib import Path
 import sys
 from time import monotonic
 
+from local_ai_harness.providers import gpu_queue
 from local_ai_harness.providers.observation import count, http_error_status, http_provider_error
 from local_ai_harness.providers.transports import TASK_MODELS, UpstreamFailure, adapter_env, approved_local_tag, local_json, run_bounded, strict_json
 
 CONSOLE_MODEL = "opencode/deepseek-v4.1-flash-free"
 LOCAL_MODEL = "gemma4:12b"
 LOCAL_DIGEST = TASK_MODELS[LOCAL_MODEL]
+LOCAL_PORT = 11434
 RUN_TIMEOUT = 42
 ADAPTER_CLEANUP_SECONDS = 1
 
@@ -74,14 +77,14 @@ def review(executable, packet, console):
         }}}
     else:
         try:
-            tags = local_json("GET", 11434, "/api/tags", timeout=min(3, max(0.001, deadline - monotonic())))
+            tags = local_json("GET", LOCAL_PORT, "/api/tags", timeout=min(3, max(0.001, deadline - monotonic())))
         except (HTTPException, OSError, ValueError, UpstreamFailure):
             return {"outcome": "denied", "reason": "local_catalog_unavailable", **model_details}
         if not approved_local_tag(tags, LOCAL_MODEL, LOCAL_DIGEST):
             return {"outcome": "denied", "reason": "local_model_unavailable", **model_details}
         config["providers"] = {provider: {
             "package": "@opencode/ai/providers/openai-compatible",
-            "settings": {"baseURL": "http://127.0.0.1:11434/v1"},
+            "settings": {"baseURL": f"http://127.0.0.1:{LOCAL_PORT}/v1"},
             "body": {"max_tokens": 128, "temperature": 0, "reasoning_effort": "none"},
             "models": {LOCAL_MODEL: {"limit": {"context": 32768, "output": 128}}},
         }}
@@ -100,11 +103,21 @@ def review(executable, packet, console):
         if monotonic() >= deadline:
             return {"outcome": "denied", "reason": "timeout", **model_details}
         with gateway.call(model, "review evidence using OpenCode", policy="free_console" if console else "fixed_local"):
-            code, output = run_bounded(
-                [executable, "--standalone", "run", "--agent", "log-review",
-                 "--model", model, "--format", "json", prompt],
-                b"", deadline - monotonic(), 32768, env=env, include_stderr=True, kill_tree=True,
-            )
+            # The local model shares the GPU with every other harness call; the console model does not.
+            queue = nullcontext() if console else gpu_queue.slot(
+                LOCAL_MODEL, LOCAL_PORT, role="review evidence using OpenCode",
+                wait=min(gpu_queue.wait_limit(), max(0.0, deadline - monotonic())), fetch=local_json)
+            with queue:
+                code, output = run_bounded(
+                    [executable, "--standalone", "run", "--agent", "log-review",
+                     "--model", model, "--format", "json", prompt],
+                    b"", deadline - monotonic(), 32768, env=env, include_stderr=True, kill_tree=True,
+                )
+                remaining = deadline - monotonic()
+                if not console and code == "0" and remaining > 1:
+                    # The OpenAI-compatible endpoint takes no keep_alive, so shorten it after a run that loaded it.
+                    gpu_queue.keep_briefly(LOCAL_MODEL, LOCAL_PORT, fetch=local_json,
+                                           timeout=min(gpu_queue.CATALOG_TIMEOUT, remaining - 0.5))
     except UpstreamFailure as error:
         return {"outcome": "denied", "reason": str(error), **model_details}
     texts, errors, seen_steps, seen_errors = [], [], set(), set()
