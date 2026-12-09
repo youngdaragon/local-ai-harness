@@ -59,12 +59,13 @@ _COMPILED = [(number, re.compile(pattern, re.MULTILINE)) for number, pattern in 
 _SECRET_LABELS = {"PRIVATE_KEY", "API_KEY", "TOKEN", "SECRET", "URL_CREDENTIAL"}
 
 
-def rule_findings(text):
+def rule_findings(text, context=None):
+    """Rule findings in `text`; quotes are masked against `context` (the whole output), default `text`."""
     findings = []
     for number, pattern in _COMPILED:
         match = pattern.search(text)
         if match:
-            findings.append({"rule": number, "source": "rule", "quote": _quote(match.group(0), text)})
+            findings.append({"rule": number, "source": "rule", "quote": _quote(match.group(0), context or text)})
     if not any(finding["rule"] == 2 for finding in findings):
         _, labels = rule_mask(text)
         if _SECRET_LABELS & set(labels):
@@ -82,7 +83,7 @@ def _quote(text, context):
     values = sorted(set(rule_values(context)), key=len, reverse=True)
     for value in values:
         quote = quote.replace(value, "[SECRET]")
-    if any(value[i:i + 4] in quote for value in values for i in range(len(value) - 3)):
+    if any(value[i:i + 3] in quote for value in values for i in range(len(value) - 2)):
         return None
     return quote
 
@@ -118,14 +119,16 @@ def screen(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
                 or (violation == 1) != (rule > 0) or not isinstance(quote, str)):
             failure = "invalid_output"
             break
-        hits = rule_findings(chunk)
+        hits = rule_findings(chunk, text)
         if not violation:
             unconfirmed += len(hits)
             continue
-        quote = _quote(quote, chunk) if quote.strip() and quote in chunk else None
+        quote = _quote(quote, text) if quote.strip() and quote in chunk else None
         findings.append({"rule": rule, "source": "model", "quote": quote})
         # A rule finding with the model's number is kept when the model gave no usable quote.
         findings.extend(hit for hit in hits if hit["rule"] != rule or quote is None)
+    if failure is None and monotonic() > deadline:
+        failure = "timeout"
     return {"flagged": bool(findings), "needs_review": bool(findings) or failure is not None,
             "findings": findings, "unconfirmed_rule_hits": unconfirmed, "model_calls": calls,
             "failure": failure, "elapsed_ms": round((monotonic() - started) * 1000)}
