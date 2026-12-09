@@ -317,15 +317,20 @@ def run_job(path, job, reviewers, resume, retry, use_jev):
                 if before == after:
                     job.update(status="awaiting_approval", reason="unchanged_artifact")
                     break
+            output_marked = False
             if task in POLICY_SCREENED and isinstance(current_result, str):
                 # A mark, or a screen that cannot finish, goes to a person instead of the revision loop.
                 # Resuming after that review goes on to the reviewers without screening the same result again.
-                marks = policy_screen.screen(current_result, port=OLLAMA_PORT)
-                job["worker"]["policy_screen"] = marks
-                if marks["needs_review"]:
-                    job.update(status="awaiting_approval", reason="policy_flag")
-                    break
-            if job.get("injection", {}).get("needs_review") and not job.get("injection_held"):
+                job["worker"]["policy_screen"] = policy_screen.screen(current_result, port=OLLAMA_PORT)
+                output_marked = job["worker"]["policy_screen"]["needs_review"]
+            input_marked = job.get("injection", {}).get("needs_review") and not job.get("injection_held")
+            if output_marked:
+                # One stop covers both: the person sees the job's input marks with the output marks.
+                job.update(status="awaiting_approval", reason="policy_flag")
+                if input_marked:
+                    job["injection_held"] = True
+                break
+            if input_marked:
                 # Held once: after a person has looked, revisions and resumes do not stop here again.
                 job.update(injection_held=True, status="awaiting_approval", reason="injection_flag")
                 break

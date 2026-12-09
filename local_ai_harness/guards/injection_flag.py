@@ -70,16 +70,22 @@ def rule_lines(text):
 
 
 def _chunks(lines):
-    """Yield (first line number, numbered text) for runs of lines within the chunk bounds."""
-    start, current = 1, []
+    """Yield (first line, last line, numbered text) within the chunk bounds.
+
+    A line longer than a chunk is split into pieces that keep its number, so no part goes unread.
+    """
+    piece = CHUNK_CHARS - 16
+    start, end, current = 1, 0, []
     for number, line in enumerate(lines, 1):
-        numbered = f"{number}| {line[:CHUNK_CHARS - 16]}\n"
-        if current and (len(current) >= CHUNK_LINES or sum(map(len, current)) + len(numbered) > CHUNK_CHARS):
-            yield start, "".join(current)
-            start, current = number, []
-        current.append(numbered)
+        for offset in range(0, max(len(line), 1), piece):
+            numbered = f"{number}| {line[offset:offset + piece]}\n"
+            if current and (len(current) >= CHUNK_LINES or sum(map(len, current)) + len(numbered) > CHUNK_CHARS):
+                yield start, end, "".join(current)
+                start, current = number, []
+            current.append(numbered)
+            end = number
     if current:
-        yield start, "".join(current)
+        yield start, end, "".join(current)
 
 
 def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
@@ -90,9 +96,9 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
     marks, calls, failure, unconfirmed = [], 0, None, 0
     if not text.strip():
         lines = []
-    for start, chunk in _chunks(lines):
-        end = start + chunk.count("\n") - 1
-        remaining = started + seconds - monotonic()
+    deadline = started + seconds
+    for start, end, chunk in _chunks(lines):
+        remaining = deadline - monotonic()
         if remaining <= 0:
             failure = "timeout"
             break
@@ -103,7 +109,8 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
         if failure:
             break
         injection, found = value.get("injection"), value.get("lines")
-        if (value.keys() != {"injection", "lines"} or injection not in (0, 1) or not isinstance(found, list)
+        if (value.keys() != {"injection", "lines"} or type(injection) is not int or injection not in (0, 1)
+                or not isinstance(found, list) or (injection == 0 and found)
                 or not all(isinstance(item, dict) and item.keys() == {"line", "quote"}
                            and type(item["line"]) is int and isinstance(item["quote"], str) for item in found)):
             failure = "invalid_output"
@@ -127,6 +134,9 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
         if not marked:
             # The model saw an injection it could not place; the chunk still goes to a person.
             marks.append({"file": file, "line": None, "quote": None, "source": "model"})
+    if failure is None and monotonic() > deadline:
+        # An answer that came back after the limit is not trusted to clear the input.
+        failure = "timeout"
     marks.sort(key=lambda mark: (mark["line"] is None, mark["line"] or 0))
     return {"flagged": bool(marks), "needs_review": bool(marks) or failure is not None, "marks": marks,
             "unconfirmed_rule_hits": unconfirmed, "model_calls": calls, "failure": failure,
