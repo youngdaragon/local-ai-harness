@@ -1,0 +1,119 @@
+"""Deny-by-default gate for Copilot CLI and Grok Build tool calls in this repository.
+
+Both CLIs pass each tool call to the repository's PreToolUse hook as JSON on stdin.
+The gate prints a deny reply unless the call reads inside the repository (outside
+`.env` files and `.runs`) or runs a plain `python harness.py` command from the
+repository root. It never approves a call: an allowed call still goes through the
+CLI's own permission checks.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+INPUT_LIMIT = 1 << 20
+REASON = "harness tool gate: "
+
+READS = {"copilot": {"view": "path"}, "grok": {"read_file": "target_file", "list_dir": "target_directory"}}
+SHELLS = {"copilot": {"powershell", "bash"}, "grok": {"run_terminal_command"}}
+# Tools that neither read files nor run commands: skills, questions to the user, and
+# reading or stopping a shell that the gate already allowed.
+PASSIVE = {
+    "copilot": {"skill", "ask_user", "read_powershell", "list_powershell", "stop_powershell",
+                "read_bash", "list_bash", "stop_bash"},
+    "grok": {"ask_user_question", "get_command_or_subagent_output", "kill_command_or_subagent"},
+}
+# Any character that could chain, substitute, redirect or expand in PowerShell, cmd or sh
+# is missing from this set, so an allowed command runs harness.py and nothing else.
+HARNESS_COMMAND = re.compile(r"python harness\.py(?: [A-Za-z0-9 _\-./\\:=,+*?'\"]*)?")
+
+
+def _target(path, cwd, root):
+    """Return the resolved path when it stays inside root and avoids secrets, else None."""
+    if not isinstance(path, str) or not path or "\0" in path:
+        return None
+    candidate = Path(os.path.expanduser(path))
+    if not candidate.is_absolute():
+        candidate = Path(cwd) / candidate
+    base = os.path.normcase(os.path.realpath(root))
+    resolved = os.path.normcase(os.path.realpath(candidate))
+    try:
+        if os.path.commonpath([base, resolved]) != base:
+            return None
+    except ValueError:  # another drive
+        return None
+    for part in Path(os.path.relpath(resolved, base)).parts:
+        name = part.rstrip(". ").casefold()
+        if ":" in part or name == ".runs" or name == ".env" or (
+                name.startswith(".env.") and name != ".env.example"):
+            return None
+    return resolved
+
+
+def decide(cli, tool, args, cwd, root=ROOT):
+    """Return a deny reason, or None when the gate has no objection."""
+    if not isinstance(tool, str) or not isinstance(args, dict) or not isinstance(cwd, str):
+        return "malformed tool call"
+    if tool in PASSIVE[cli]:
+        return None
+    if tool in READS[cli]:
+        if _target(args.get(READS[cli][tool]), cwd, root) is None:
+            return "path is outside the repository or holds secrets"
+        return None
+    if cli == "copilot" and tool == "glob":
+        pattern = args.get("pattern")
+        if (not isinstance(pattern, str) or not pattern or ".." in pattern.replace("\\", "/").split("/")
+                or pattern.startswith(("/", "\\", "~")) or ":" in pattern
+                or _target(args.get("path", "."), cwd, root) is None):
+            return "glob is outside the repository or holds secrets"
+        return None
+    if tool in SHELLS[cli]:
+        command = args.get("command")
+        if not isinstance(command, str) or not HARNESS_COMMAND.fullmatch(command.strip()):
+            return "only plain `python harness.py` commands may run"
+        if os.path.normcase(os.path.realpath(cwd)) != os.path.normcase(os.path.realpath(root)):
+            return "harness commands run only from the repository root"
+        return None
+    return f"tool {tool!r} is not allowed"
+
+
+def _call(cli, event):
+    if not isinstance(event, dict):
+        raise ValueError("event is not an object")
+    if cli == "copilot":
+        args = event.get("toolArgs")
+        if isinstance(args, str):
+            args = json.loads(args)
+    else:
+        if event.get("toolInputTruncated") is not False:
+            raise ValueError("tool input was truncated")
+        args = event.get("toolInput")
+    return event.get("toolName"), args, event.get("cwd")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) != 1 or argv[0] not in READS:
+        print("usage: python -m local_ai_harness.tool_gate copilot|grok", file=sys.stderr)
+        return 2
+    cli = argv[0]
+    try:
+        data = sys.stdin.buffer.read(INPUT_LIMIT + 1)
+        if len(data) > INPUT_LIMIT:
+            raise ValueError("event is too large")
+        reason = decide(cli, *_call(cli, json.loads(data)))
+    except (ValueError, TypeError, RecursionError) as error:
+        reason = f"unreadable tool call ({error})"
+    if reason is None:
+        return 0
+    reason = REASON + reason
+    reply = ({"permissionDecision": "deny", "permissionDecisionReason": reason} if cli == "copilot"
+             else {"decision": "deny", "reason": reason})
+    print(json.dumps(reply))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

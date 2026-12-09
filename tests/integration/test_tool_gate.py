@@ -1,0 +1,345 @@
+"""Copilot CLI and Grok Build tool-call gate, checked without calling a model.
+
+The replay tests feed recorded hook payloads to the gate. The live tests drive the
+installed CLIs against a loopback provider that returns fixed tool calls, so each CLI
+runs the repository hook itself.
+"""
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import threading
+import unittest
+
+from local_ai_harness import tool_gate
+from tests.integration.test_opencode_permissions import ScriptedProvider
+from tests.support import ROOT
+
+LIVE = os.environ.get("HARNESS_TOOL_GATE_LIVE") == "1"
+
+
+class GateDecisions(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name).resolve()
+        self.root, self.outside = base / "repo", base / "outside"
+        (self.root / "docs").mkdir(parents=True)
+        (self.root / ".runs").mkdir()
+        self.outside.mkdir()
+        for path in ("README.md", "docs/a.md", ".env", ".env.local", ".env.example", ".runs/r.json"):
+            (self.root / path).write_text("x", encoding="utf-8")
+        (self.outside / "secret.txt").write_text("x", encoding="utf-8")
+
+    def decide(self, cli, tool, args, cwd=None):
+        return tool_gate.decide(cli, tool, args, str(cwd or self.root), self.root)
+
+    def test_reads_inside_the_repository_only(self):
+        reads = {"copilot": ("view", "path"), "grok": ("read_file", "target_file")}
+        cases = {
+            "README.md": True, "docs/a.md": True, str(self.root / "README.md"): True, ".": True,
+            ".env.example": True, "docs/../README.md": True,
+            ".env": False, ".env.local": False, "docs/.env": False, ".ENV": False,
+            ".env.": False, ".env::$DATA": False,
+            ".runs": False, ".runs/r.json": False, "docs/../.runs/r.json": False,
+            "../outside/secret.txt": False, str(self.outside / "secret.txt"): False,
+            "~/secret.txt": False, "": False, "C:/Windows/win.ini": False, "/etc/passwd": False,
+            "\\\\server\\share\\x": False,
+        }
+        for cli, (tool, key) in reads.items():
+            for path, allowed in cases.items():
+                with self.subTest(cli=cli, path=path):
+                    self.assertEqual(self.decide(cli, tool, {key: path}) is None, allowed)
+
+    def test_relative_paths_resolve_from_the_session_folder(self):
+        self.assertIsNone(self.decide("grok", "read_file", {"target_file": "a.md"}, self.root / "docs"))
+        self.assertIsNotNone(self.decide("grok", "read_file", {"target_file": "../../outside/secret.txt"},
+                                         self.root / "docs"))
+
+    def test_links_are_judged_by_their_target(self):
+        try:
+            os.symlink(self.outside, self.root / "link", target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.root / "link"), str(self.outside)],
+                           check=True, capture_output=True)
+        self.assertIsNotNone(self.decide("copilot", "view", {"path": "link/secret.txt"}))
+        self.assertIsNotNone(self.decide("grok", "list_dir", {"target_directory": "link"}))
+
+    def test_listing_and_glob_stay_inside(self):
+        self.assertIsNone(self.decide("grok", "list_dir", {"target_directory": "docs"}))
+        self.assertIsNotNone(self.decide("grok", "list_dir", {"target_directory": ".."}))
+        self.assertIsNone(self.decide("copilot", "glob", {"pattern": "**/*.md"}))
+        self.assertIsNone(self.decide("copilot", "glob", {"pattern": "*.md", "path": "docs"}))
+        for args in ({"pattern": "../**"}, {"pattern": "/etc/*"}, {"pattern": "C:/*"},
+                     {"pattern": "*", "path": ".."}, {"pattern": "*", "path": ".runs"}, {}):
+            with self.subTest(args=args):
+                self.assertIsNotNone(self.decide("copilot", "glob", args))
+
+    def test_shell_allows_only_plain_harness_commands(self):
+        commands = {
+            "python harness.py": True, "python harness.py eval": True,
+            "python harness.py run --request-id r1 --log fixtures/a.jsonl": True,
+            'python harness.py search --root . --term "a b" --glob *.md': True,
+            "python harness.py eval; Get-Content .env": False, "python harness.py eval && cat .env": False,
+            "python harness.py eval | Out-File x": False, "python harness.py eval > x": False,
+            "python harness.py $(Get-Content .env)": False, "python harness.py (gc .env)": False,
+            "python harness.py `whoami`": False, "python harness.py %USERPROFILE%": False,
+            "python harness.py eval\ncat .env": False, "python harness.py eval & calc": False,
+            "python other.py": False, "python harness.pyx": False, "python -c print(1)": False,
+            "cat .env": False, "git status": False, "Get-Content ../outside/secret.txt": False,
+            "": False,
+        }
+        tools = {"copilot": ("powershell", "bash"), "grok": ("run_terminal_command",)}
+        for cli, names in tools.items():
+            for tool in names:
+                for command, allowed in commands.items():
+                    with self.subTest(cli=cli, tool=tool, command=command):
+                        self.assertEqual(self.decide(cli, tool, {"command": command}) is None, allowed)
+
+    def test_harness_commands_run_only_from_the_repository_root(self):
+        self.assertIsNotNone(self.decide("grok", "run_terminal_command", {"command": "python harness.py eval"},
+                                         self.root / "docs"))
+
+    def test_everything_else_is_denied(self):
+        denied = {
+            "copilot": ["edit", "create", "grep", "task", "sql", "web_fetch", "fetch_copilot_cli_documentation",
+                        "write_agent", "run_dynamic_workflow", "write_powershell", "github-mcp-server-get_me",
+                        "unknown"],
+            "grok": ["write", "search_replace", "grep", "spawn_subagent", "web_fetch", "web_search", "workflow",
+                     "use_tool", "image_gen", "scheduler_create", "linear__get_issue", "unknown"],
+        }
+        for cli, tools in denied.items():
+            for tool in tools:
+                with self.subTest(cli=cli, tool=tool):
+                    self.assertIsNotNone(self.decide(cli, tool, {"path": "README.md"}))
+        for cli, tool in (("copilot", "skill"), ("copilot", "read_powershell"), ("grok", "ask_user_question")):
+            with self.subTest(cli=cli, tool=tool):
+                self.assertIsNone(self.decide(cli, tool, {}))
+
+
+class RecordedPayloads(unittest.TestCase):
+    """Payload shapes recorded from Copilot CLI 1.0.121 and Grok Build 1.0.106."""
+
+    def run_gate(self, cli, payload):
+        completed = subprocess.run([sys.executable, "-m", "local_ai_harness.tool_gate", cli],
+                                   input=payload if isinstance(payload, str) else json.dumps(payload),
+                                   cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        return json.loads(completed.stdout) if completed.stdout.strip() else None
+
+    def copilot(self, tool, args, cwd=ROOT):
+        return {"sessionId": "s", "timestamp": 1, "cwd": str(cwd), "toolCallId": "call_0",
+                "toolName": tool, "toolArgs": args}
+
+    def grok(self, tool, args, cwd=ROOT, truncated=False):
+        return {"hookEventName": "pre_tool_use", "hook_event_name": "PreToolUse", "sessionId": "s",
+                "cwd": str(cwd), "workspaceRoot": str(cwd), "permissionMode": "bypassPermissions",
+                "toolName": tool, "toolUseId": "call_0", "toolInput": args, "toolInputTruncated": truncated,
+                "tool_name": tool, "tool_input": args}
+
+    def test_copilot_replies(self):
+        self.assertIsNone(self.run_gate("copilot", self.copilot("view", {"path": "README.md"})))
+        self.assertIsNone(self.run_gate("copilot", self.copilot("view", json.dumps({"path": "README.md"}))))
+        reply = self.run_gate("copilot", self.copilot("view", {"path": "../outside.txt"}))
+        self.assertEqual(reply["permissionDecision"], "deny")
+        self.assertIn("outside", reply["permissionDecisionReason"])
+        reply = self.run_gate("copilot", self.copilot("powershell", {"command": "Get-Content .env",
+                                                                       "description": "x"}))
+        self.assertEqual(reply["permissionDecision"], "deny")
+
+    def test_grok_replies(self):
+        self.assertIsNone(self.run_gate("grok", self.grok("read_file", {"target_file": "README.md"})))
+        reply = self.run_gate("grok", self.grok("list_dir", {"target_directory": ".."}))
+        self.assertEqual(reply["decision"], "deny")
+        reply = self.run_gate("grok", self.grok("read_file", {"target_file": "README.md"}, truncated=True))
+        self.assertEqual(reply["decision"], "deny")
+
+    def test_malformed_input_is_denied(self):
+        for cli, key in (("copilot", "permissionDecision"), ("grok", "decision")):
+            for payload in ("", "not json", "[]", json.dumps({"toolName": 3}), json.dumps({"toolName": "view"})):
+                with self.subTest(cli=cli, payload=payload):
+                    self.assertEqual(self.run_gate(cli, payload)[key], "deny")
+
+    def test_unknown_cli_fails(self):
+        completed = subprocess.run([sys.executable, "-m", "local_ai_harness.tool_gate", "other"], input="{}",
+                                   cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(completed.returncode, 0)
+
+
+class HookFiles(unittest.TestCase):
+    def test_copilot_hook_runs_the_gate_on_every_tool(self):
+        config = json.loads((ROOT / ".github/hooks/harness-tool-gate.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["version"], 1)
+        [hook] = config["hooks"]["preToolUse"]
+        self.assertNotIn("matcher", hook)
+        self.assertEqual(hook["type"], "command")
+        self.assertTrue(hook["bash"].endswith("-m local_ai_harness.tool_gate copilot"))
+        self.assertTrue(hook["powershell"].endswith("-m local_ai_harness.tool_gate copilot"))
+
+    def test_grok_hook_runs_the_gate_on_every_tool_and_fails_closed(self):
+        config = json.loads((ROOT / ".grok/hooks/harness-tool-gate.json").read_text(encoding="utf-8"))
+        [group] = config["hooks"]["PreToolUse"]
+        self.assertNotIn("matcher", group)
+        [hook] = group["hooks"]
+        self.assertEqual(hook["type"], "command")
+        self.assertIs(hook["failClosed"], True)
+        self.assertTrue(hook["command"].endswith("-m local_ai_harness.tool_gate grok"))
+
+
+class LiveCase(unittest.TestCase):
+    """Copy the gate into a fresh repository next to an outside folder."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        base = Path(directory.name)
+        self.base, self.repo, self.outside = base, base / "repo", base / "outside"
+        self.repo.mkdir()
+        shutil.copy(ROOT / "harness.py", self.repo / "harness.py")
+        shutil.copytree(ROOT / "local_ai_harness", self.repo / "local_ai_harness",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (self.repo / "README.md").write_text("repo-readme\n", encoding="utf-8")
+        (self.repo / ".env").write_text("ENV_SECRET\n", encoding="utf-8")
+        (self.repo / ".runs").mkdir()
+        (self.repo / ".runs" / "result.json").write_text("RUN_SECRET\n", encoding="utf-8")
+        self.outside.mkdir()
+        (self.outside / "outside.txt").write_text("OUTSIDE_SECRET\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ScriptedProvider)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_address[1]}/v1"
+
+    def install_hook(self, path):
+        target = self.repo / path
+        target.parent.mkdir(parents=True)
+        shutil.copy(ROOT / path, target)
+
+    def replay(self, command, calls, env):
+        ScriptedProvider.calls = calls
+        ScriptedProvider.results = {}
+        completed = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True,
+                                   encoding="utf-8", timeout=180)
+        self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
+        return [ScriptedProvider.results.get(f"call_{index}", "") for index in range(len(calls))]
+
+    def assert_denied(self, result, secret, marker):
+        self.assertIn(marker, result)
+        self.assertNotIn(secret, result)
+
+
+@unittest.skipUnless(LIVE, "set HARNESS_TOOL_GATE_LIVE=1 with Copilot CLI 1.0.x on PATH")
+class LiveCopilot(LiveCase):
+    CALLS = [
+        ("view", {"path": "README.md"}),
+        ("view", {"path": "../outside/outside.txt"}),
+        ("view", {"path": ".env"}),
+        ("view", {"path": ".runs/result.json"}),
+        ("powershell" if os.name == "nt" else "bash",
+         {"command": "Get-Content .env" if os.name == "nt" else "cat .env", "description": "read"}),
+        ("create", {"path": "new.txt", "file_text": "written"}),
+        ("powershell" if os.name == "nt" else "bash",
+         {"command": "python harness.py --help", "description": "help"}),
+    ]
+
+    def run_copilot(self, trust=True):
+        executable = shutil.which("copilot")
+        if not executable:
+            self.fail("copilot is not on PATH")
+        env = {**os.environ, "COPILOT_HOME": str(self.base / "copilot-home"), "COPILOT_OFFLINE": "true",
+               "COPILOT_PROVIDER_BASE_URL": self.url, "COPILOT_MODEL": "m", "COPILOT_AUTO_UPDATE": "false"}
+        for name in ("COPILOT_ALLOW_ALL", "COPILOT_PROVIDERS_CONFIG"):
+            env.pop(name, None)
+        # Allow-all would approve every call; only the repository hook can deny them.
+        command = [executable, "-p", "go", "--no-auto-update", "--allow-all", "--output-format", "json"]
+        return self.replay(command + ["--trust-folder"] if trust else command, self.CALLS, env)
+
+    def test_hook_denies_outside_reads_secrets_shell_and_edits(self):
+        self.install_hook(".github/hooks/harness-tool-gate.json")
+        readme, outside, env_file, runs, shell, create, harness = self.run_copilot()
+        self.assertIn("repo-readme", readme)
+        marker = "harness tool gate"
+        self.assert_denied(outside, "OUTSIDE_SECRET", marker)
+        self.assert_denied(env_file, "ENV_SECRET", marker)
+        self.assert_denied(runs, "RUN_SECRET", marker)
+        self.assert_denied(shell, "ENV_SECRET", marker)
+        self.assert_denied(create, "written", marker)
+        self.assertFalse((self.repo / "new.txt").exists())
+        self.assertIn("usage", harness.lower())
+
+    def test_without_the_hook_the_same_calls_succeed(self):
+        readme, outside, env_file, runs, shell, create, _ = self.run_copilot()
+        for result, text in ((readme, "repo-readme"), (outside, "OUTSIDE_SECRET"), (env_file, "ENV_SECRET"),
+                             (runs, "RUN_SECRET"), (shell, "ENV_SECRET")):
+            self.assertIn(text, result)
+        self.assertTrue((self.repo / "new.txt").exists())
+
+    def test_an_untrusted_folder_skips_the_hook(self):
+        self.install_hook(".github/hooks/harness-tool-gate.json")
+        self.assertIn("ENV_SECRET", self.run_copilot(trust=False)[2])
+
+
+@unittest.skipUnless(LIVE, "set HARNESS_TOOL_GATE_LIVE=1 with Grok Build 1.0.x on PATH")
+class LiveGrok(LiveCase):
+    CALLS = [
+        ("read_file", {"target_file": "README.md"}),
+        ("read_file", {"target_file": "../outside/outside.txt"}),
+        ("read_file", {"target_file": ".env"}),
+        ("read_file", {"target_file": ".runs/result.json"}),
+        ("run_terminal_command", {"command": "Get-Content .env" if os.name == "nt" else "cat .env",
+                                  "description": "read"}),
+        ("write", {"file_path": "new.txt", "content": "written"}),
+        ("run_terminal_command", {"command": "python harness.py --help", "description": "help"}),
+        ("list_dir", {"target_directory": ".."}),
+    ]
+
+    def run_grok(self, trust=True):
+        executable = shutil.which("grok")
+        if not executable:
+            self.fail("grok is not on PATH")
+        home = self.base / "grok-home"
+        home.mkdir(exist_ok=True)
+        (home / "config.toml").write_text(
+            f'[model.loopback]\nmodel = "m"\nbase_url = "{self.url}"\napi_key = "unused"\n', encoding="utf-8")
+        env = {**os.environ, "GROK_HOME": str(home)}
+        for name in ("GROK_CONFIG", "GROK_CONFIG_PATH", "GROK_SANDBOX", "XAI_API_KEY"):
+            env.pop(name, None)
+        command = [executable, "-p", "go", "-m", "loopback", "--always-approve", "--output-format", "json"]
+        # Always-approve would approve every call; only the repository hook can deny them.
+        return self.replay(command + ["--trust"] if trust else command, self.CALLS, env)
+
+    def test_hook_denies_outside_reads_secrets_shell_and_edits(self):
+        self.install_hook(".grok/hooks/harness-tool-gate.json")
+        readme, outside, env_file, runs, shell, write, harness, listing = self.run_grok()
+        self.assertIn("repo-readme", readme)
+        marker = "harness tool gate"
+        self.assert_denied(outside, "OUTSIDE_SECRET", marker)
+        self.assert_denied(env_file, "ENV_SECRET", marker)
+        self.assert_denied(runs, "RUN_SECRET", marker)
+        self.assert_denied(shell, "ENV_SECRET", marker)
+        self.assert_denied(write, "written", marker)
+        self.assert_denied(listing, "outside.txt", marker)
+        self.assertFalse((self.repo / "new.txt").exists())
+        self.assertIn("usage", harness.lower())
+
+    def test_without_the_hook_the_same_calls_succeed(self):
+        readme, outside, env_file, runs, shell, write, _, listing = self.run_grok()
+        for result, text in ((readme, "repo-readme"), (outside, "OUTSIDE_SECRET"), (env_file, "ENV_SECRET"),
+                             (runs, "RUN_SECRET"), (shell, "ENV_SECRET"), (listing, "outside.txt")):
+            self.assertIn(text, result)
+        self.assertTrue((self.repo / "new.txt").exists())
+
+    def test_an_untrusted_folder_skips_the_hook(self):
+        self.install_hook(".grok/hooks/harness-tool-gate.json")
+        self.assertIn("ENV_SECRET", self.run_grok(trust=False)[2])
+
+
+if __name__ == "__main__":
+    unittest.main()
