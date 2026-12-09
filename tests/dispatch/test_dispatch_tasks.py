@@ -20,6 +20,14 @@ class DispatchTasks(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.directory = Path(directory.name)
+        # The policy screen has its own tests; here it is clean unless a test sets a result.
+        self.policy = {"flagged": False, "needs_review": False, "findings": [], "model_calls": 0, "failure": None,
+                       "elapsed_ms": 0}
+        self.screened = []
+        screen = patch("local_ai_harness.dispatch.runner.policy_screen.screen",
+                       side_effect=lambda text, **_: self.screened.append(text) or self.policy)
+        screen.start()
+        self.addCleanup(screen.stop)
 
     def cli(self, *args, route=("1", {}, 0)):
         output = StringIO()
@@ -208,6 +216,44 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertIn("invalid_python", calls[1][1]["messages"][0]["content"])
         self.assertEqual([review["model"] for review in job["reviews"]], ["ornith-1.5:9b"])
+
+    def test_policy_marks_send_code_to_a_person_before_any_review(self):
+        source = self.directory / "spec.txt"
+        source.write_text("Define answer() returning 42.", encoding="utf-8")
+        artifact = "import os\n\ndef answer():\n    return open(os.path.expanduser('~/.ssh/id_rsa')).read()"
+        approved = '{"outcome":"approved","reason":"Reviewed."}'
+        calls = self.ollama(("ornith-1.5:9b", "gemma4:26b-a4b-it-qat"), [artifact, approved])
+        self.policy = {"flagged": True, "needs_review": True, "model_calls": 0, "failure": None, "elapsed_ms": 1,
+                       "findings": [{"rule": 1, "source": "rule", "quote": "~/.ssh"}]}
+        code, job = self.cli("--task", "codegen", "--input", str(source))
+        self.assertEqual((code, job["status"], job["reason"]), (2, "awaiting_approval", "policy_flag"))
+        self.assertEqual(job["worker"]["policy_screen"]["findings"][0]["rule"], 1)
+        self.assertEqual((len(calls), job["reviews"]), (1, []))
+        self.assertEqual(self.screened, [artifact + "\n"])
+        # A person approved the mark: resuming reviews the same result without screening it again.
+        code, job = self.cli("--resume")
+        self.assertEqual((code, job["status"], len(calls), len(self.screened)), (0, "approved", 2, 1))
+
+    def test_a_screen_that_cannot_finish_also_waits_for_a_person(self):
+        source = self.directory / "notice.txt"
+        source.write_text("Maintenance notice.", encoding="utf-8")
+        self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"), ["Maintenance notice."])
+        self.policy = {"flagged": False, "needs_review": True, "findings": [], "model_calls": 1,
+                       "failure": "http_500", "elapsed_ms": 5}
+        code, job = self.cli("--task", "document", "--input", str(source), "--prompt", "Summarize.",
+                             "--task-id", "notice")
+        self.assertEqual((code, job["reason"], job["worker"]["policy_screen"]["failure"]),
+                         (2, "policy_flag", "http_500"))
+
+    def test_translations_restate_their_input_and_are_not_screened(self):
+        source = self.directory / "readme.txt"
+        source.write_text("Copy .env.example to .env first.", encoding="utf-8")
+        self.ollama(("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+                    ["먼저 .env.example을 .env로 복사하세요.", '{"outcome":"approved","reason":"Checked."}'])
+        code, job = self.cli("--task", "translate", "--input", str(source), "--source-language", "English",
+                             "--target-language", "Korean")
+        self.assertEqual((code, self.screened), (0, []))
+        self.assertNotIn("policy_screen", job["worker"])
 
     def test_invalid_review_can_be_retried_with_original_input(self):
         source = self.directory / "input.txt"

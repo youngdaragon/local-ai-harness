@@ -107,6 +107,8 @@ def main(argv=None):
     guidance = commands.add_parser("design-guidance", help="select design guidance for a request without a model")
     guidance.add_argument("--prompt", required=True)
     guidance.add_argument("--dry-run", action="store_true", help="report the selected path without opening it")
+    screen = commands.add_parser("screen-output", help="mark worker output that may break the policy, for review")
+    screen.add_argument("--input", type=Path, required=True)
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -139,6 +141,9 @@ def main(argv=None):
         result = evaluate_logs(args.ollama, args.ollama_timeout, args.records)
     elif args.command == "inspect-log":
         result = inspect_log(log=args.log, log_format=args.format, source=args.source)
+    elif args.command == "screen-output":
+        from local_ai_harness.guards import policy_screen
+        result = policy_screen.run(args.input)
     elif args.command == "design-guidance":
         result = design_guidance(args.prompt, dry_run=args.dry_run)
     else:

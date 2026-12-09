@@ -81,21 +81,33 @@ def rule_mask(text):
     return text, hits
 
 
+def rule_values(text):
+    """The values `rule_mask` would replace in `text`, so a copy of one elsewhere can be masked too."""
+    values = []
+    for label, pattern in _COMPILED:
+        for match in pattern.finditer(text):
+            if label == "CARD" and not luhn_ok(match.group(0)):
+                continue
+            values.append(match.group(2) if pattern.groups == 2 else match.group(0))
+    return values
+
+
 def needs_model(text):
     """Whether rule-masked text still holds prose a rule cannot judge."""
     return any(char.isalpha() for char in _CODE.sub("", _PLACEHOLDER.sub("", text)))
 
 
-def chunks(text):
+def chunks(text, size=CHUNK_CHARS):
+    """Split text into pieces of at most `size` characters, at line ends where possible."""
     current = ""
     for line in text.splitlines(keepends=True):
-        while len(line) > CHUNK_CHARS:
+        while len(line) > size:
             if current:
                 yield current
                 current = ""
-            yield line[:CHUNK_CHARS]
-            line = line[CHUNK_CHARS:]
-        if len(current) + len(line) > CHUNK_CHARS:
+            yield line[:size]
+            line = line[size:]
+        if len(current) + len(line) > size:
             yield current
             current = ""
         current += line
@@ -170,13 +182,13 @@ def _apply(text, patterns):
     return "".join(pieces) + text[position:]
 
 
-def redact(text, *, port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
+def redact(text, *, port=None, seconds=DEFAULT_SECONDS, wait=None):
     """Mask `text`. Send the result only when `send_allowed` is true."""
     result = redact_packet(text, port=port, seconds=seconds, wait=wait)
     return {"text": result.pop("packet"), **result}
 
 
-def redact_packet(packet, *, skip=(), port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
+def redact_packet(packet, *, skip=(), port=None, seconds=DEFAULT_SECONDS, wait=None):
     """Mask every string, key and number in a JSON value.
 
     Top-level fields named in `skip` hold values the harness itself wrote, such as task names and criteria.

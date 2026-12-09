@@ -10,6 +10,11 @@ from local_ai_harness.guards import redact
 from local_ai_harness.providers.transports import TASK_MODELS
 from tests.support.fake_ollama import FakeOllama
 
+
+def guard_model_module():
+    from local_ai_harness.guards import model
+    return model
+
 # Built at run time so the repository holds no string shaped like a live credential.
 API_KEY = "sk-proj-" + "Q9vX2mLr8TnB4kZp" + "7WcY1aHd"
 GITHUB_TOKEN = "ghp_" + "7hYt2LqW9eRzX4cVbN1mK8pJ3sDfG6aU0oIi"
@@ -54,6 +59,10 @@ class FakeGuardModel(unittest.TestCase):
         self.addCleanup(env.stop)
         self.spans = []
         self.ollama = FakeOllama(self, tags=[redact.MODEL], reply=self.answer)
+        # Calls that leave out the port must reach the fake, never the real local Ollama.
+        port = patch.object(guard_model_module(), "PORT", self.ollama.port)
+        port.start()
+        self.addCleanup(port.stop)
 
     def answer(self, path, body):
         if callable(self.spans):
