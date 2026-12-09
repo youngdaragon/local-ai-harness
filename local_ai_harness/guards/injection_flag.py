@@ -70,42 +70,52 @@ def rule_lines(text):
 
 
 def _chunks(lines):
-    """Yield (first line, last line, numbered text) within the chunk bounds.
+    """Yield lists of (line number, text piece) within the chunk bounds.
 
     A line longer than a chunk is split into pieces that keep its number, so no part goes unread.
     """
     piece = CHUNK_CHARS - 16
-    start, end, current = 1, 0, []
+    current, size = [], 0
     for number, line in enumerate(lines, 1):
         for offset in range(0, max(len(line), 1), piece):
-            numbered = f"{number}| {line[offset:offset + piece]}\n"
-            if current and (len(current) >= CHUNK_LINES or sum(map(len, current)) + len(numbered) > CHUNK_CHARS):
-                yield start, end, "".join(current)
-                start, current = number, []
-            current.append(numbered)
-            end = number
+            part = line[offset:offset + piece]
+            length = len(f"{number}| {part}\n")
+            if current and (len(current) >= CHUNK_LINES or size + length > CHUNK_CHARS):
+                yield current
+                current, size = [], 0
+            current.append((number, part))
+            size += length
     if current:
-        yield start, end, "".join(current)
+        yield current
+
+
+def _first_rule_match(text):
+    for pattern in _COMPILED:
+        match = pattern.search(text)
+        if match:
+            return match.group(0)
+    return None
 
 
 def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
     """Return the injection marks for one input. Nothing here blocks the input."""
     started = monotonic()
-    lines = text.splitlines()
-    hits = rule_lines(text)
-    marks, calls, failure, unconfirmed = [], 0, None, 0
-    if not text.strip():
-        lines = []
     deadline = started + seconds
-    for start, end, chunk in _chunks(lines):
+    marks, marked, calls, failure, unconfirmed = [], set(), 0, None, 0
+    for pieces in (_chunks(text.splitlines()) if text.strip() else ()):
         remaining = deadline - monotonic()
         if remaining <= 0:
             failure = "timeout"
             break
+        chunk = "".join(f"{number}| {part}\n" for number, part in pieces)
         value, failure, metrics = guard_model.ask_json(
             SYSTEM, chunk, SCHEMA, role="flag injection in an input", predict=PREDICT, context=CONTEXT,
             port=port, timeout=remaining, wait=remaining if wait is None else wait)
         calls += metrics.get("calls", 0)
+        if monotonic() > deadline:
+            # An answer that came back after the limit is not used, whatever it says.
+            failure = "timeout"
+            break
         if failure:
             break
         injection, found = value.get("injection"), value.get("lines")
@@ -115,28 +125,33 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
                            and type(item["line"]) is int and isinstance(item["quote"], str) for item in found)):
             failure = "invalid_output"
             break
-        chunk_hits = {number: quote for number, quote in hits.items() if start <= number <= end}
+        # Evidence comes only from the text this chunk showed the model.
+        shown = {}
+        for number, part in pieces:
+            shown.setdefault(number, []).append(part)
+        hits = {number: match for number, parts in shown.items()
+                if (match := next(filter(None, map(_first_rule_match, parts)), None))}
         if not injection:
-            unconfirmed += len(chunk_hits)
+            unconfirmed += len(hits)
             continue
-        marked = set()
+        placed = False
         for item in found:
             number, quote = item["line"], item["quote"].strip()
-            # A quote counts only when it is on the line the model names.
-            if start <= number <= end and quote and quote in lines[number - 1] and number not in marked:
-                marked.add(number)
-                marks.append({"file": file, "line": number, "quote": quote,
-                              "source": "rule" if number in chunk_hits else "model"})
-        for number, quote in chunk_hits.items():
+            # A quote counts only when it is on the line the model names, in the part it was shown.
+            if quote and any(quote in part for part in shown.get(number, ())):
+                placed = True
+                if number not in marked:
+                    marked.add(number)
+                    marks.append({"file": file, "line": number, "quote": quote,
+                                  "source": "rule" if number in hits else "model"})
+        for number, match in hits.items():
+            placed = True
             if number not in marked:
                 marked.add(number)
-                marks.append({"file": file, "line": number, "quote": quote, "source": "rule"})
-        if not marked:
+                marks.append({"file": file, "line": number, "quote": match, "source": "rule"})
+        if not placed:
             # The model saw an injection it could not place; the chunk still goes to a person.
             marks.append({"file": file, "line": None, "quote": None, "source": "model"})
-    if failure is None and monotonic() > deadline:
-        # An answer that came back after the limit is not trusted to clear the input.
-        failure = "timeout"
     marks.sort(key=lambda mark: (mark["line"] is None, mark["line"] or 0))
     return {"flagged": bool(marks), "needs_review": bool(marks) or failure is not None, "marks": marks,
             "unconfirmed_rule_hits": unconfirmed, "model_calls": calls, "failure": failure,
