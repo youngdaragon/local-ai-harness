@@ -6,6 +6,7 @@ rules left; a span counts only when it appears in that text exactly. Text with
 no prose left needs no model call. If the model cannot answer, the result is
 marked not to be sent.
 """
+import json
 import re
 from time import monotonic
 
@@ -130,20 +131,32 @@ def _model_spans(texts, port, deadline, wait):
         for span in found:
             span = span.strip()
             # One character names nobody, and masking it everywhere would wreck the text.
-            if len(span) < 2 or _PLACEHOLDER.fullmatch(span) or span in patterns:
+            if len(span) < 2 or span in patterns:
                 continue
             pattern = _span_pattern(span)
             if not any(pattern.search(text) for text in texts):
                 return patterns, calls, "unmatched_span"
-            patterns[span] = pattern
-    if monotonic() > deadline:
-        return patterns, calls, "timeout"
+            # A marker the rules wrote is already masked.
+            if not _PLACEHOLDER.fullmatch(span):
+                patterns[span] = pattern
+    # A span that runs from one value into the next would be masked in neither value.
+    if _apply("\n".join(texts), patterns.values()) != "\n".join(_apply(text, patterns.values()) for text in texts):
+        return patterns, calls, "unmatched_span"
     return patterns, calls, None
+
+
+def _matches(pattern, text):
+    """Every match, including ones that overlap an earlier match of the same pattern."""
+    position = 0
+    while (match := pattern.search(text, position)) is not None:
+        if match.end() > match.start():
+            yield match.span()
+        position = match.start() + 1
 
 
 def _apply(text, patterns):
     """Mask every match of every pattern; overlapping matches merge into one mask."""
-    found = sorted(match.span() for pattern in patterns for match in pattern.finditer(text) if match.end() > match.start())
+    found = sorted(span for pattern in patterns for span in _matches(pattern, text))
     merged = []
     for start, end in found:
         if merged and start <= merged[-1][1]:
@@ -169,7 +182,8 @@ def redact_packet(packet, *, skip=(), port=guard_model.PORT, seconds=DEFAULT_SEC
     pass the rules only, so a whole packet of labels and codes needs no model call.
     """
     started = monotonic()
-    hits, prose = [], []
+    deadline = started + seconds
+    hits, prose, skipped, failure = [], [], set(), None
 
     def rule(text, ask):
         masked, found = rule_mask(text)
@@ -179,8 +193,19 @@ def redact_packet(packet, *, skip=(), port=guard_model.PORT, seconds=DEFAULT_SEC
         return masked
 
     def rules(value, ask=True, top=False):
+        nonlocal failure
         if isinstance(value, dict):
-            return {rule(key, False): rules(item, ask and not (top and key in skip)) for key, item in value.items()}
+            result = {}
+            for key, item in value.items():
+                name = rule(key, False)
+                if name in result:
+                    # Two keys masked to one name; keeping one would silently drop the other.
+                    failure = failure or "key_collision"
+                kept = top and key in skip
+                if kept:
+                    skipped.add(name)
+                result[name] = rules(item, ask and not kept)
+            return result
         if isinstance(value, list):
             return [rules(item, ask) for item in value]
         if isinstance(value, str):
@@ -191,23 +216,27 @@ def redact_packet(packet, *, skip=(), port=guard_model.PORT, seconds=DEFAULT_SEC
         return value
 
     masked = rules(packet, top=True)
-    try:
-        "\n".join(prose).encode("utf-8")
-    except UnicodeEncodeError:
-        patterns, calls, failure = {}, 0, "invalid_text"
-    else:
-        patterns, calls, failure = (_model_spans(prose, port, started + seconds, wait) if prose
-                                    else ({}, 0, None))
+    if failure is None:
+        try:
+            json.dumps(masked, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:
+            failure = "invalid_text"
+    patterns, calls = {}, 0
+    if failure is None and prose:
+        patterns, calls, failure = _model_spans(prose, port, deadline, wait)
 
     def model(value, top=False):
         if isinstance(value, dict):
-            return {model(key): item if top and key in skip else model(item) for key, item in value.items()}
+            return {key: item if top and key in skipped else model(item) for key, item in value.items()}
         if isinstance(value, list):
             return [model(item) for item in value]
         return _apply(value, patterns.values()) if isinstance(value, str) else value
 
-    return {"packet": model(masked, top=True) if patterns and failure is None else masked,
-            "send_allowed": failure is None, "failure": failure, "rule_hits": hits,
+    if failure is None and patterns:
+        masked = model(masked, top=True)
+    if failure is None and monotonic() >= deadline:
+        failure = "timeout"
+    return {"packet": masked, "send_allowed": failure is None, "failure": failure, "rule_hits": hits,
             "model_spans": len(patterns), "model_calls": calls,
             "elapsed_ms": round((monotonic() - started) * 1000)}
 

@@ -113,6 +113,39 @@ class ModelPass(FakeGuardModel):
         result = redact.redact_packet({"a": "메모 박도현", "b": "강남구 주소"}, port=self.ollama.port)
         self.assertEqual((result["send_allowed"], result["failure"]), (False, "unmatched_span"))
 
+    def test_overlapping_repeats_of_one_span_are_all_masked(self):
+        self.spans = ["도현도"]
+        result = redact.redact("도현도현도 메모", port=self.ollama.port)
+        self.assertTrue(result["send_allowed"])
+        self.assertNotIn("현", result["text"])
+
+    def test_a_span_across_two_fields_fails_even_when_a_third_field_holds_it(self):
+        self.spans = ["박도현\n강남구"]
+        packet = {"a": "메모 박도현", "b": "강남구 주소", "c": "박도현 강남구"}
+        result = redact.redact_packet(packet, port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"]), (False, "unmatched_span"))
+
+    def test_a_marker_shaped_span_the_text_does_not_hold_fails(self):
+        self.spans = ["[NAME]"]
+        result = redact.redact("고객 김서윤 님 환불 요청", port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"]), (False, "unmatched_span"))
+
+    def test_model_spans_touch_neither_keys_nor_harness_fields(self):
+        self.spans = ["task"]
+        packet = {"task": "review the task", "note": "task 메모"}
+        result = redact.redact_packet(packet, skip=("task",), port=self.ollama.port)
+        self.assertTrue(result["send_allowed"])
+        self.assertEqual(result["packet"], {"task": "review the task", "note": "[PII] 메모"})
+
+    def test_keys_that_mask_to_one_name_keep_the_packet_from_leaving(self):
+        result = redact.redact_packet({"a@example.com": "1", "b@example.com": "2"}, port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"], result["model_calls"]),
+                         (False, "key_collision", 0))
+
+    def test_unencodable_text_in_a_harness_field_is_not_sent(self):
+        result = redact.redact_packet({"criteria": "check \ud800"}, skip=("criteria",), port=self.ollama.port)
+        self.assertEqual((result["send_allowed"], result["failure"]), (False, "invalid_text"))
+
     def test_a_late_answer_keeps_the_text_from_leaving(self):
         def slow(body):
             time.sleep(1.5)

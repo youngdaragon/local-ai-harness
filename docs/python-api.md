@@ -141,8 +141,8 @@ print(run.status, run.payload.get("worker"))
 `local_ai_harness.guards.redact.redact(text, *, port=11434, seconds=120, wait=None)`
 
 - 키·토큰·개인 키·카드(Luhn)·주민등록번호 형식·전화·이메일·계좌·IP·URL 속 비밀번호는 규칙이 `[API_KEY]`처럼 바꿉니다. 문서용 IP 대역(RFC 5737)과 루프백은 규칙에서 빼고 모델이 문맥으로 판단합니다.
-- 규칙 뒤에 산문이 남으면 모델이 이름·주소·메신저 ID·산문 비밀번호 같은 구간을 고르고, 그 구간을 `[PII]`로 바꿉니다(공백 차이는 허용, 겹치는 구간은 합침). 모델이 고른 구간이 원문 어느 값에도 없으면 `unmatched_span`으로 보내지 않습니다. 대문자 코드(`OK`, `HTTP`)만 남으면 모델을 부르지 않으므로 대문자로만 쓴 이름은 가려지지 않습니다.
-- `send_allowed`가 `true`일 때만 `text`를 밖으로 보냅니다. 모델이 없거나 실패·시간 초과·형식 오류, UTF-8로 쓸 수 없는 글자(`invalid_text`)면 `false`와 `failure`를 돌려줍니다(fail closed).
+- 규칙 뒤에 산문이 남으면 모델이 이름·주소·메신저 ID·산문 비밀번호 같은 구간을 고르고, 그 구간을 `[PII]`로 바꿉니다(공백 차이는 허용, 겹치는 구간은 합침). 모델이 고른 구간이 원문 어느 값에도 없거나 두 값에 걸쳐 있으면 `unmatched_span`으로 보내지 않습니다. 대문자 코드(`OK`, `HTTP`)만 남으면 모델을 부르지 않으므로 대문자로만 쓴 이름은 가려지지 않습니다.
+- `send_allowed`가 `true`일 때만 `text`를 밖으로 보냅니다. 모델이 없거나 실패·시간 초과·형식 오류, UTF-8로 쓸 수 없는 글자(`invalid_text`), 가린 키끼리 이름이 겹치는 경우(`key_collision`)면 `false`와 `failure`를 돌려줍니다(fail closed).
 - `redact_packet(packet, *, skip=(), ...)`는 JSON 값의 문자열을 같은 방식으로 가리고 구조는 유지합니다. 키와 숫자는 규칙만 적용합니다. `skip`에 적은 최상위 필드는 하네스가 쓴 값으로 보고 규칙만 적용하며 모델에 보내지 않습니다.
 
 동봉 OpenCode 검수기는 `--console`(외부 무료 모델)로 실행할 때 패킷을 이 함수로 가린 뒤 보냅니다. 가리지 못하면 보내지 않고 `redaction_unavailable`로 거절합니다. 가리기 호출 수·시간·실패 사유는 검수 기록의 `redaction`에 남습니다.
