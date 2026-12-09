@@ -111,6 +111,13 @@ def main(argv=None):
     screen.add_argument("--input", type=Path, required=True)
     injection = commands.add_parser("flag-injection", help="mark input lines that read like instructions, for review")
     injection.add_argument("--input", type=Path, action="append", required=True)
+    index = commands.add_parser("index", help="embed a folder's text files for semantic search (CPU, incremental)")
+    index.add_argument("--root", type=Path, required=True)
+    meaning = commands.add_parser("semantic-search", help="find the indexed passages closest to a question")
+    meaning.add_argument("--root", type=Path, required=True)
+    meaning.add_argument("--query", required=True)
+    for command in (index, meaning):
+        command.add_argument("--records", type=Path, default=ROOT / ".runs")
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -149,6 +156,12 @@ def main(argv=None):
     elif args.command == "flag-injection":
         from local_ai_harness.guards import injection_flag
         result = injection_flag.run(args.input)
+    elif args.command == "index":
+        from local_ai_harness import semantic_index
+        result = semantic_index.build(args.root, records=args.records)
+    elif args.command == "semantic-search":
+        from local_ai_harness import semantic_index
+        result = semantic_index.search(args.root, args.query, records=args.records)
     elif args.command == "design-guidance":
         result = design_guidance(args.prompt, dry_run=args.dry_run)
     else:
