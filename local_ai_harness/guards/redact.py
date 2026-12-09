@@ -86,16 +86,17 @@ def needs_model(text):
     return any(char.isalpha() for char in _CODE.sub("", _PLACEHOLDER.sub("", text)))
 
 
-def chunks(text):
+def chunks(text, size=CHUNK_CHARS):
+    """Split text into pieces of at most `size` characters, at line ends where possible."""
     current = ""
     for line in text.splitlines(keepends=True):
-        while len(line) > CHUNK_CHARS:
+        while len(line) > size:
             if current:
                 yield current
                 current = ""
-            yield line[:CHUNK_CHARS]
-            line = line[CHUNK_CHARS:]
-        if len(current) + len(line) > CHUNK_CHARS:
+            yield line[:size]
+            line = line[size:]
+        if len(current) + len(line) > size:
             yield current
             current = ""
         current += line

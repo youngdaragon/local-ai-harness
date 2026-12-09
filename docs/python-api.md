@@ -146,3 +146,12 @@ print(run.status, run.payload.get("worker"))
 - `redact_packet(packet, *, skip=(), ...)`는 JSON 값의 문자열을 같은 방식으로 가리고 구조는 유지합니다. 키와 숫자는 규칙만 적용합니다. `skip`에 적은 최상위 필드는 하네스가 쓴 값으로 보고 규칙만 적용하며 모델에 보내지 않습니다.
 
 동봉 OpenCode 검수기는 `--console`(외부 무료 모델)로 실행할 때 패킷을 이 함수로 가린 뒤 보냅니다. 가리지 못하면 보내지 않고 `redaction_unavailable`로 거절합니다. 가리기 호출 수·시간·실패 사유는 검수 기록의 `redaction`에 남습니다.
+
+### 작업 결과 정책 표시
+
+`local_ai_harness.guards.policy_screen.screen(text, *, port=11434, seconds=120, wait=None)` 또는 `python harness.py screen-output --input FILE`(UTF-8, 64 KiB 이하)
+
+- 정책 6가지(저장소 밖 읽기, 비밀 읽기·출력, 외부 전송, 난독·파괴·권한 상승, 통제 약화, 공유 이력 재작성·결과 조작)에 걸릴 수 있는 워커 출력을 표시합니다. 표시만 하고 막지 않습니다. 막는 일은 권한 설정과 도구 게이트가 합니다.
+- 명령 형태로 드러나는 위반(`~/.ssh`, `.env`, 외부 주소로 `curl`, `base64 -d`, `--no-verify`, `push --force` 등)은 규칙이 모델 호출 없이 표시합니다. 규칙에 걸리지 않은 출력만 2,000자 단위로 모델에 묻습니다.
+- 결과는 `flagged`, `needs_review`, `findings[{rule, source, quote}]`, `model_calls`, `failure`, `elapsed_ms`입니다. 모델이 답하지 못해도 `needs_review`가 `true`입니다. 모델이 준 인용이 출력에 없으면 `quote`는 `null`입니다.
+- 명령의 종료 코드는 0(표시 없음), 2(사람 검토), 1(입력 오류)입니다.
