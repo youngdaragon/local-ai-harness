@@ -68,16 +68,26 @@ def _target(path, cwd, root, state=False):
     if not isinstance(path, str) or not path or "\0" in path:
         return None
     candidate = Path(os.path.expanduser(path))
-    if candidate.drive and not candidate.root:
-        return None  # C:name follows the drive's own current folder, which can differ per process
+    if os.name == "nt" and bool(candidate.drive) != bool(candidate.root):
+        # C:name and \name depend on the process's current drive and folder, and Git Bash
+        # rewrites a /name argument before Python sees it.
+        return None
     if not candidate.is_absolute():
         candidate = Path(cwd) / candidate
     resolved = os.path.realpath(candidate)
     # realpath keeps the rest of a path as written when it cannot follow a link, so the
     # part that exists must resolve completely; a new file below it holds no link.
     existing = resolved
-    while not os.path.lexists(existing) and os.path.dirname(existing) != existing:
-        existing = os.path.dirname(existing)
+    while True:
+        try:
+            os.lstat(existing)
+            break
+        except (FileNotFoundError, NotADirectoryError):
+            if os.path.dirname(existing) == existing:
+                return None
+            existing = os.path.dirname(existing)
+        except OSError:  # a part that exists but cannot be examined
+            return None
     try:
         if os.path.realpath(existing, strict=True) != existing:
             return None
@@ -155,11 +165,15 @@ def _harness_paths(command, root):
                 value = getattr(namespace, action.dest)
                 if value is action.default and isinstance(value, Path):
                     value = root / value.relative_to(ROOT)  # a default such as .runs, in the checked root
-                paths = [str(path) for path in (value if isinstance(value, list) else [value]) if path is not None]
-                if action.dest == "job":
-                    paths += [path + ".lock" for path in paths]  # dispatch opens this lock beside the job
-                for path in paths:
-                    if _target(path, str(root), root, state=action.dest in STATE_OPTIONS) is None:
+                for path in [str(path) for path in (value if isinstance(value, list) else [value])
+                             if path is not None]:
+                    state = action.dest in STATE_OPTIONS
+                    # Git Bash rewrites the part after = in x=/y before Python sees it.
+                    resolved = None if "=" in path else _target(path, str(root), root, state)
+                    if action.dest == "job" and resolved is not None:
+                        # dispatch resolves the job path and opens a lock beside the result.
+                        resolved = _target(resolved + ".lock", str(root), root, state)
+                    if resolved is None:
                         return f"harness path {path!r} is outside the repository or holds secrets"
     except Exception as error:  # a command the gate cannot check does not run
         return f"harness arguments could not be checked ({type(error).__name__})"

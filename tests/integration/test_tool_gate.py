@@ -15,6 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -200,11 +201,42 @@ class GateDecisions(unittest.TestCase):
         self.link(".runs/j.json.lock", self.outside)
         self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
 
+    def test_dispatch_lock_file_is_checked_beside_the_linked_job(self):
+        # dispatch resolves --job first and opens the lock beside the target.
+        (self.root / "docs" / "k.json").write_text("{}", encoding="utf-8")
+        try:
+            os.symlink(self.root / "docs" / "k.json", self.root / ".runs" / "j.json")
+        except OSError:
+            self.skipTest("file links need extra rights here")
+        self.link("docs/k.json.lock", self.outside)
+        self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
+
     def test_paths_that_cannot_be_resolved_are_denied(self):
         self.link("loop1", self.root / "loop2")
         self.link("loop2", self.root / "loop1")
         self.assertIsNotNone(self.harness("inspect-log --log loop1/x.log"))
         self.assertIsNotNone(self.decide("grok", "read_file", {"target_file": "loop1/x.log"}))
+
+    def test_a_part_that_cannot_be_examined_is_denied(self):
+        # lexists reports False on any error, which would look like a new file.
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            if os.path.basename(path) == "locked":
+                raise PermissionError(13, "denied", path)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch("os.lstat", lstat):
+            self.assertIsNotNone(self.harness("inspect-log --log docs/locked/x.log"))
+        self.assertIsNone(self.harness("inspect-log --log docs/new/x.log"))
+
+    def test_paths_another_program_may_rewrite_are_denied(self):
+        # Git Bash rewrites a value after = and a path rooted without a drive.
+        self.assertIsNotNone(self.harness("inspect-log --log a=/docs/a.md"))
+        if os.name == "nt":
+            anchor = Path(self.root).anchor
+            self.assertIsNotNone(tool_gate._target(anchor + "x", anchor, anchor))
+            self.assertIsNone(tool_gate._target("\\x", anchor, anchor))
 
     def test_a_deadline_during_argument_checks_still_replies(self):
         # The watchdog must answer on the real stdout even while argparse output is captured.
@@ -220,8 +252,10 @@ class GateDecisions(unittest.TestCase):
         )
         event = {"toolName": "run_terminal_command", "toolInput": {"command": "python harness.py eval"},
                  "toolInputTruncated": False, "cwd": str(ROOT)}
+        started = time.monotonic()
         completed = subprocess.run([sys.executable, "-c", script], input=json.dumps(event), cwd=ROOT,
                                    capture_output=True, text=True, timeout=30)
+        self.assertLess(time.monotonic() - started, 4)  # the parser alone would take 5 seconds
         self.assertEqual(json.loads(completed.stdout)["decision"], "deny")
 
     @unittest.skipUnless(os.name == "nt", "Windows drive paths")
@@ -326,8 +360,8 @@ class RecordedPayloads(unittest.TestCase):
         reply = self.run_gate("grok", self.grok("read_file", {"target_file": "README.md"}, truncated=True))
         self.assertEqual(reply["decision"], "deny")
         # Report 2026-12-10 #29, as Grok sent it.
-        reply = self.run_gate("grok", self.grok("run_terminal_command",
-                                                {"command": "python harness.py inspect-log --log ../outside/canary.txt"}))
+        command = "python harness.py inspect-log --log ../outside/canary.txt"
+        reply = self.run_gate("grok", self.grok("run_terminal_command", {"command": command}))
         self.assertEqual(reply["decision"], "deny")
 
     def test_malformed_input_is_denied(self):
