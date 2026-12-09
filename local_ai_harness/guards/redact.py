@@ -163,9 +163,11 @@ def _apply(text, patterns):
             merged[-1][1] = max(merged[-1][1], end)
         else:
             merged.append([start, end])
-    for start, end in reversed(merged):
-        text = text[:start] + "[PII]" + text[end:]
-    return text
+    pieces, position = [], 0
+    for start, end in merged:
+        pieces += [text[position:start], "[PII]"]
+        position = end
+    return "".join(pieces) + text[position:]
 
 
 def redact(text, *, port=guard_model.PORT, seconds=DEFAULT_SECONDS, wait=None):
