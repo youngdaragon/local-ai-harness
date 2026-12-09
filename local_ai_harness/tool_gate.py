@@ -3,13 +3,19 @@
 Both CLIs pass each tool call to the repository's PreToolUse hook as JSON on stdin.
 The gate prints a deny reply unless the call reads inside the repository (outside
 `.env` files and `.runs`) or runs a plain `python harness.py` command from the
-repository root. It never approves a call: an allowed call still goes through the
-CLI's own permission checks.
+repository root. Every file or folder that such a command names must stay inside the
+repository too, so the limit holds only for calls that pass this gate; a person running
+harness.py in a terminal keeps any path. It never approves a call: an allowed call still
+goes through the CLI's own permission checks.
 """
+import argparse
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import threading
 from time import monotonic
@@ -34,6 +40,12 @@ PASSIVE = {
 # is missing from this set, so an allowed command runs harness.py and nothing else.
 # Letters and digits of any script stay allowed for prompts such as design-guidance.
 HARNESS_COMMAND = re.compile(r"python harness\.py(?: [\w \-./\\:=,+*?'\"]*)?")
+# One harness argument: text in single or double quotes without quotes or backslashes
+# inside, or a bare word. bash and PowerShell then split the command the same way, apart
+# from bash dropping backslashes in bare words, so the gate checks both readings.
+HARNESS_TOKEN = re.compile(r" +(?:'([^'\"\\]+)'|\"([^'\"\\]+)\"|([^ '\"]+))(?= |$)")
+# Options whose files the harness keeps as its own state, which belongs in `.runs`.
+STATE_OPTIONS = {"job", "records"}
 
 
 def _inside(base, resolved):
@@ -48,11 +60,16 @@ def _inside(base, resolved):
     return resolved[len(prefix):] if resolved.startswith(prefix) else None
 
 
-def _target(path, cwd, root):
-    """Return the resolved path when it stays inside root and avoids secrets, else None."""
+def _target(path, cwd, root, state=False):
+    """Return the resolved path when it stays inside root and avoids secrets, else None.
+
+    `.runs` counts as a secret unless state is true.
+    """
     if not isinstance(path, str) or not path or "\0" in path:
         return None
     candidate = Path(os.path.expanduser(path))
+    if candidate.drive and not candidate.root:
+        return None  # C:name follows the drive's own current folder, which can differ per process
     if not candidate.is_absolute():
         candidate = Path(cwd) / candidate
     resolved = os.path.realpath(candidate)
@@ -61,10 +78,79 @@ def _target(path, cwd, root):
         return None
     for part in Path(inside).parts:
         name = part.rstrip(". ").casefold()
-        if ":" in part or name == ".runs" or (
+        if ":" in part or (name == ".runs" and not state) or (
                 (name.endswith(".env") or ".env." in name) and not name.endswith(".env.example")):
             return None
     return resolved
+
+
+def _harness_argvs(command):
+    """Return the argument lists bash and PowerShell would pass to harness.py, or None."""
+    rest, end, words = command.strip()[len("python harness.py"):], 0, []
+    for match in HARNESS_TOKEN.finditer(rest):
+        if match.start() != end:
+            return None
+        end = match.end()
+        quoted, bare = match.group(1) or match.group(2), match.group(3)
+        # bash expands * and ?; PowerShell splits a,b into two arguments, may drop --, and
+        # may split an option joined to its value at a dot.
+        if bare is not None and (re.search(r"[*?,]", bare) or bare == "--"
+                                 or bare.startswith("-") and not re.fullmatch(r"-[A-Za-z0-9-]*", bare)):
+            return None
+        words.append(bare if quoted is None else quoted)
+    if end != len(rest):
+        return None
+    try:
+        posix = shlex.split(rest)
+    except ValueError:
+        return None
+    return [words] if posix == words else [words, posix]
+
+
+def _path_actions(parser, namespace=None):
+    """Yield (subcommand, action) for each option of type Path, or only the chosen command's."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            for name, sub in action.choices.items():
+                if namespace is None or getattr(namespace, action.dest, None) == name:
+                    yield from ((name, found) for _, found in _path_actions(sub, namespace))
+        elif action.type is Path:
+            yield None, action
+
+
+def _path_options(parser):
+    """Map each harness subcommand to its long options that name a file or folder."""
+    options = {name: set() for action in parser._actions
+               if isinstance(action, argparse._SubParsersAction) for name in action.choices}
+    for name, action in _path_actions(parser):
+        options[name].add(max(action.option_strings, key=len))
+    return options
+
+
+def _harness_paths(command, root):
+    """Return a deny reason when a harness command names a path outside root, else None."""
+    argvs = _harness_argvs(command)
+    if argvs is None:
+        return "harness arguments must be bare words or plain quoted text"
+    try:
+        from local_ai_harness.cli import build_parser
+        for argv in argvs:
+            parser = build_parser()
+            try:
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    namespace = parser.parse_args(argv)
+            except SystemExit:
+                continue  # the harness stops at the same help text or usage error before opening a file
+            for _, action in _path_actions(parser, namespace):
+                value = getattr(namespace, action.dest)
+                if value is action.default:
+                    continue
+                for path in value if isinstance(value, list) else [value]:
+                    if _target(str(path), str(root), root, state=action.dest in STATE_OPTIONS) is None:
+                        return f"harness path {str(path)!r} is outside the repository or holds secrets"
+    except Exception as error:  # a command the gate cannot check does not run
+        return f"harness arguments could not be checked ({type(error).__name__})"
+    return None
 
 
 def decide(cli, tool, args, cwd, root=ROOT):
@@ -83,7 +169,7 @@ def decide(cli, tool, args, cwd, root=ROOT):
             return "only plain `python harness.py` commands may run"
         if os.path.realpath(cwd) != os.path.realpath(root):
             return "harness commands run only from the repository root"
-        return None
+        return _harness_paths(command, root)
     return f"tool {tool!r} is not allowed"
 
 
