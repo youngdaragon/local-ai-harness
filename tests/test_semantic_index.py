@@ -108,6 +108,104 @@ class SemanticIndex(unittest.TestCase):
         found = semantic_index.search(self.root, "backup before deploy", records=self.records)
         self.assertIn("Nightly backup", found.payload["results"][0]["text"])
 
+    def test_secret_names_and_record_folders_are_skipped_in_any_letter_case(self):
+        for name in (".ENV", "prod.env", "app.env.local", "id_dsa", "server.PEM"):
+            (self.root / name).write_bytes(b"refund secret\n")
+        (self.root / "app.env.example").write_bytes(b"REFUND_URL=\n")
+        for folder in (".Git", ".RUNS"):
+            (self.root / folder).mkdir(exist_ok=True)
+            (self.root / folder / "notes.md").write_bytes(b"refund invoice\n")
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual(sorted(result.payload["indexed"]), ["app.env.example", "docs/billing.md", "ops.md"])
+
+    def test_a_root_that_is_a_record_or_git_folder_is_refused(self):
+        for folder in (".runs", ".GIT"):
+            (self.root / folder).mkdir(exist_ok=True)
+            result = semantic_index.build(self.root / folder, records=self.records)
+            self.assertEqual((result.exit_code, result.payload["error"]), (1, "invalid_root"))
+        self.assertEqual(self.ollama.calls, [])
+
+    def test_the_records_folder_inside_the_root_is_not_indexed(self):
+        records = self.root / "out"
+        semantic_index.build(self.root, records=records)
+        again = semantic_index.build(self.root, records=records)
+        self.assertEqual(again.payload["indexed"], [])
+        self.assertFalse(any(name.startswith("out/") for name in again.payload["skipped"]))
+
+    @unittest.skipUnless(os.name == "nt", "directory junctions are a Windows feature")
+    def test_a_junction_leading_outside_the_root_is_not_followed(self):
+        import _winapi
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "leak.md").write_bytes(b"refund invoice outside\n")
+        _winapi.CreateJunction(str(outside), str(self.root / "linked"))
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertNotIn("linked/leak.md", result.payload["indexed"])
+        self.assertNotIn("refund invoice outside\n", self.inputs())
+
+    def test_oversized_and_non_utf8_files_are_reported_as_skipped(self):
+        (self.root / "big.md").write_bytes(b"a" * (semantic_index.FILE_LIMIT + 1))
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual(result.payload["skipped"], {"big.md": "too_large", "image.png": "not_utf8"})
+
+    def test_a_file_that_cannot_be_read_keeps_its_previous_entry(self):
+        semantic_index.build(self.root, records=self.records)
+        (self.root / "ops.md").write_bytes(b"Changed text about the schedule.\n")
+        read = Path.read_bytes
+
+        def failing(path):
+            if path.name == "ops.md":
+                raise PermissionError("locked")
+            return read(path)
+        with patch.object(Path, "read_bytes", failing):
+            result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((result.exit_code, result.payload["removed"]), (0, []))
+        self.assertEqual(result.payload["skipped"]["ops.md"], "unreadable")
+        found = semantic_index.search(self.root, "backup before deploy", records=self.records)
+        self.assertIn("Nightly backup", found.payload["results"][0]["text"])
+
+    def test_a_folder_that_cannot_be_listed_stops_the_run_and_keeps_the_index(self):
+        semantic_index.build(self.root, records=self.records)
+        walk = os.walk
+
+        def failing(top, onerror=None, **options):
+            yield from walk(top, onerror=onerror, **options)
+            onerror(PermissionError("denied"))
+        with patch.object(semantic_index.os, "walk", failing):
+            result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((result.exit_code, result.payload["failure"]), (1, "walk_failed"))
+        found = semantic_index.search(self.root, "refund invoice", records=self.records)
+        self.assertEqual(found.payload["results"][0]["path"], "docs/billing.md")
+
+    def test_vectors_that_are_not_finite_or_differ_in_size_are_refused(self):
+        self.ollama.reply = lambda path, body: {"model": body["model"],
+                                                "embeddings": [[1.0, 0.0]] + [[1.0]] * (len(body["input"]) - 1)}
+        (self.root / "docs" / "billing.md").unlink()
+        (self.root / "two.md").write_bytes(("a" * 1000 + "\n" + "b" * 1000 + "\n").encode())
+        self.assertEqual(semantic_index.build(self.root, records=self.records).payload["failure"], "invalid_output")
+        self.ollama.reply = lambda path, body: {"model": body["model"], "embeddings": [[float("nan")]] * len(body["input"])}
+        self.assertEqual(semantic_index.build(self.root, records=self.records).payload["failure"], "invalid_output")
+
+    def test_vectors_of_a_new_size_do_not_mix_with_the_existing_index(self):
+        semantic_index.build(self.root, records=self.records)
+        (self.root / "ops.md").write_bytes(b"Changed text about the schedule.\n")
+        self.ollama.reply = lambda path, body: {"model": body["model"], "embeddings": [[1.0, 0.0]] * len(body["input"])}
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((result.exit_code, result.payload["failure"]), (1, "dimension_mismatch"))
+
+    def test_lines_end_only_at_newlines(self):
+        pieces = list(semantic_index.chunks("one\x0btwo\rthree\nfour\n"))
+        self.assertEqual(pieces, [(1, 2, "one\x0btwo\rthree\nfour\n")])
+
+    def test_an_index_written_for_another_root_is_not_used(self):
+        semantic_index.build(self.root, records=self.records)
+        path = next((self.records / "index").glob("*.json"))
+        index = json.loads(path.read_text(encoding="utf-8"))
+        index["root"] = str(self.base / "elsewhere")
+        path.write_text(json.dumps(index), encoding="utf-8")
+        result = semantic_index.search(self.root, "refund", records=self.records)
+        self.assertEqual((result.exit_code, result.payload["error"]), (1, "index_missing"))
+
     def test_commands_print_json(self):
         with patch("builtins.print") as printed:
             self.assertEqual(cli.main(["index", "--root", str(self.root), "--records", str(self.records)]), 0)

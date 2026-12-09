@@ -12,12 +12,15 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import tempfile
 from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
 from local_ai_harness.providers import gpu_queue
 from local_ai_harness.providers.transports import EMBED_LIMIT, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.results import RunResult
+from local_ai_harness.tool_gate import _inside
 
 MODEL = "qwen3-embedding:0.6b"
 PORT = 11434
@@ -31,36 +34,66 @@ CALL_TIMEOUT = 120
 QUERY_PREFIX = "Instruct: Given a question, retrieve the passages of the repository that answer it\nQuery: "
 SKIP_DIRS = {".git", ".runs", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
-SECRET_NAMES = {"id_rsa", "id_ed25519", "id_ecdsa", "credentials.json"}
+SECRET_NAMES = {"id_rsa", "id_dsa", "id_ed25519", "id_ecdsa", "credentials.json"}
+_LINE = re.compile(r"[^\n]*\n|[^\n]+")
 
 
-def _skipped(path):
-    name = path.name.lower()
-    return name == ".env" or name.startswith(".env.") or name in SECRET_NAMES or name.endswith(SECRET_SUFFIXES)
+def _name(part):
+    # Windows ignores trailing dots and spaces and letter case, so ".ENV." names the same file as ".env".
+    return part.rstrip(". ").casefold()
 
 
-def _files(root):
-    """Yield (relative path, text) for every UTF-8 file the index may read."""
-    for directory, folders, names in os.walk(root):
-        folders[:] = sorted(folder for folder in folders if folder not in SKIP_DIRS)
+def _skipped(name):
+    name = _name(name)
+    secret_env = (name.endswith(".env") or ".env." in name) and not name.endswith(".env.example")
+    return name in SKIP_DIRS or secret_env or name in SECRET_NAMES or name.endswith(SECRET_SUFFIXES)
+
+
+def _scan(root, records):
+    """Return (texts, skipped, walk failed) for the files under `root` the index may read.
+
+    Folders and files whose real path leaves `root` (junctions, links) or falls in `records` are left out.
+    """
+    base, kept_out = os.path.realpath(root), os.path.realpath(records)
+    texts, skipped, errors = {}, {}, []
+
+    def allowed(path):
+        real = os.path.realpath(path)
+        return _inside(base, real) is not None and _inside(kept_out, real) is None
+
+    for directory, folders, names in os.walk(root, onerror=errors.append):
+        folders[:] = sorted(folder for folder in folders
+                            if _name(folder) not in SKIP_DIRS and allowed(os.path.join(directory, folder)))
         for name in sorted(names):
             path = Path(directory) / name
-            if _skipped(path) or path.is_symlink():
+            if _skipped(name) or path.is_symlink() or not allowed(path):
                 continue
+            relative = path.relative_to(root).as_posix()
             try:
                 if path.stat().st_size > FILE_LIMIT:
+                    skipped[relative] = "too_large"
                     continue
-                text = path.read_bytes().decode("utf-8")
-            except (OSError, UnicodeDecodeError):
+                data = path.read_bytes()
+            except OSError:
+                skipped[relative] = "unreadable"
                 continue
-            if "\x00" not in text and text.strip():
-                yield path.relative_to(root).as_posix(), text
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                skipped[relative] = "not_utf8"
+                continue
+            if "\x00" in text:
+                skipped[relative] = "binary"
+            elif text.strip():
+                texts[relative] = text
+    return texts, skipped, bool(errors)
 
 
 def chunks(text):
     """Yield (first line, last line, text) pieces of at most CHUNK_CHARS characters, split at line ends."""
     current, start, number = "", 1, 0
-    for number, line in enumerate(text.splitlines(keepends=True), 1):
+    for number, match in enumerate(_LINE.finditer(text), 1):
+        line = match.group(0)
         while len(line) > CHUNK_CHARS:
             if current:
                 yield start, number - 1, current
@@ -98,7 +131,8 @@ def embed(texts, *, port=None, timeout=CALL_TIMEOUT):
             return None, reply["failure"]
         vectors = reply["generation"]["embeddings"]
         if (reply["generation"].get("model") != MODEL or not isinstance(vectors, list) or len(vectors) != len(texts)
-                or not all(isinstance(v, list) and v and all(type(x) in (int, float) for x in v) for v in vectors)):
+                or not all(isinstance(v, list) and v and len(v) == len(vectors[0])
+                           and all(type(x) in (int, float) and math.isfinite(x) for x in v) for v in vectors)):
             return None, "invalid_output"
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None, "invalid_output"
@@ -115,29 +149,62 @@ def _unpack(text):
     return values
 
 
+def _real(root):
+    return os.path.normcase(os.path.realpath(root))
+
+
 def _index_path(root, records):
-    key = sha256(str(Path(root).resolve()).lower().encode()).hexdigest()[:16]
+    key = sha256(_real(root).encode()).hexdigest()[:16]
     return Path(records) / "index" / f"{key}.json"
 
 
-def _load(path):
+def _load(root, records):
     try:
-        index = json.loads(path.read_text(encoding="utf-8"))
+        index = json.loads(_index_path(root, records).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return index if isinstance(index, dict) and index.get("model") == MODEL else None
+    if not isinstance(index, dict) or index.get("model") != MODEL or not isinstance(index.get("root"), str):
+        return None
+    return index if os.path.normcase(index["root"]) == _real(root) else None
+
+
+def _write(path, index):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            json.dump(index, file)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def build(root, *, records=ROOT / ".runs"):
     """Index `root`, embedding only files whose content changed since the last run."""
     started = monotonic()
     root = Path(root)
-    if not root.is_dir():
+    if not root.is_dir() or _name(root.resolve().name) in {".git", ".runs"}:
         return RunResult(1, {"error": "invalid_root"})
-    path = _index_path(root, records)
-    previous = (_load(path) or {}).get("files", {})
-    files, indexed, calls = {}, [], 0
-    for name, text in _files(root):
+
+    def failed(failure, **more):
+        # The previous index stays as it was; a later run retries.
+        return RunResult(1, {"failure": failure, **more, "model_calls": calls,
+                             "elapsed_ms": round((monotonic() - started) * 1000)})
+
+    calls = 0
+    texts, skipped, walk_failed = _scan(root, records)
+    if walk_failed:
+        return failed("walk_failed")
+    index = _load(root, records) or {}
+    previous, dimension = index.get("files", {}), index.get("dimension")
+    files, indexed = {}, []
+    for name in sorted(set(texts) | {name for name, reason in skipped.items() if reason == "unreadable"}):
+        if name not in texts:
+            if name in previous:
+                files[name] = previous[name]
+            continue
+        text = texts[name]
         digest = sha256(text.encode()).hexdigest()
         if previous.get(name, {}).get("sha256") == digest:
             files[name] = previous[name]
@@ -148,20 +215,19 @@ def build(root, *, records=ROOT / ".runs"):
             batch, failure = embed([piece[2] for piece in pieces[offset:offset + BATCH]])
             calls += 1
             if failure:
-                # The previous index stays as it was; a later run retries.
-                return RunResult(1, {"failure": failure, "file": name, "model_calls": calls,
-                                     "elapsed_ms": round((monotonic() - started) * 1000)})
+                return failed(failure, file=name)
+            if dimension is not None and len(batch[0]) != dimension:
+                return failed("dimension_mismatch", file=name)
+            dimension = len(batch[0])
             vectors += batch
         files[name] = {"sha256": digest, "chunks": [
             {"start_line": first, "end_line": last, "text": piece, "vector": _pack(vector)}
             for (first, last, piece), vector in zip(pieces, vectors)]}
         indexed.append(name)
     removed = sorted(set(previous) - set(files))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"model": MODEL, "root": str(root.resolve()), "files": files}), encoding="utf-8")
-    os.replace(temporary, path)
-    return RunResult(0, {"indexed": indexed, "removed": removed, "files": len(files),
+    _write(_index_path(root, records),
+           {"model": MODEL, "root": os.path.realpath(root), "dimension": dimension, "files": files})
+    return RunResult(0, {"indexed": indexed, "removed": removed, "skipped": skipped, "files": len(files),
                          "chunks": sum(len(entry["chunks"]) for entry in files.values()), "model_calls": calls,
                          "elapsed_ms": round((monotonic() - started) * 1000)})
 
@@ -175,7 +241,7 @@ def _cosine(left, right):
 def search(root, query, *, records=ROOT / ".runs", top=TOP_K):
     """Return the `top` chunks closest to `query`, with their file and line range."""
     started = monotonic()
-    index = _load(_index_path(root, records))
+    index = _load(root, records)
     if index is None:
         return RunResult(1, {"error": "index_missing"})
     if not isinstance(query, str) or not query.strip():
