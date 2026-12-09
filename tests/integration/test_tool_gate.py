@@ -135,7 +135,7 @@ class GateDecisions(unittest.TestCase):
             # Report 2026-12-10 #29: the gate let this print a file outside the repository.
             "inspect-log --log ../outside/secret.txt": False,
             "inspect-log --log ..\\outside\\secret.txt": False,
-            f"inspect-log --log {outside}": False,
+            f"inspect-log --log '{outside}'": False,
             "inspect-log --lo ../outside/secret.txt": False,  # argparse abbreviation
             "inspect-log --log docs/a.md --source ../outside/secret.txt": False,
             "inspect-log --log 'docs/../../outside/secret.txt'": False,
@@ -163,7 +163,8 @@ class GateDecisions(unittest.TestCase):
             "inspect-log --log .env": False, "inspect-log --log .runs/r.json": False,
             "dispatch --job .env --log docs/a.md --request-id r": False,
             "inspect-log --log docs/a.md": True, "inspect-log --log docs\\a.md --source README.md": True,
-            "inspect-log --log 'docs/a.md'": True,
+            "inspect-log --log 'docs/a.md'": True, "inspect-log --log 'docs\\a.md'": True,
+            "inspect-log --log 'docs\\'": False,  # Windows PowerShell 5.1 would escape the closing quote
             "dispatch --job .runs/j.json --log docs/a.md --request-id r": True,
             "run --request-id r --log docs/a.md --records .runs": True,
             "search --root . --term x": True, "--help": True, "inspect-log --help": True,
@@ -173,16 +174,55 @@ class GateDecisions(unittest.TestCase):
                 with self.subTest(cli=cli, tool=tool, command=command):
                     self.assertEqual(self.harness(command, cli, tool) is None, allowed)
 
-    def test_harness_paths_follow_links(self):
+    def link(self, name, target):
         try:
-            os.symlink(self.outside, self.root / "link", target_is_directory=True)
+            os.symlink(target, self.root / name, target_is_directory=True)
         except OSError:
             if os.name != "nt":
                 raise
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.root / "link"), str(self.outside)],
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.root / name), str(target)],
                            check=True, capture_output=True)
+
+    def test_harness_paths_follow_links(self):
+        self.link("link", self.outside)
         self.assertIsNotNone(self.harness("inspect-log --log link/secret.txt"))
         self.assertIsNotNone(self.harness("dispatch --job link/new.json --log docs/a.md --request-id r"))
+
+    def test_default_records_folder_is_checked_too(self):
+        self.assertIsNone(self.harness("eval"))
+        (self.root / ".runs" / "r.json").unlink()
+        (self.root / ".runs").rmdir()
+        self.link(".runs", self.outside)
+        self.assertIsNotNone(self.harness("eval"))
+        self.assertIsNotNone(self.harness("run --request-id r --log docs/a.md"))
+
+    def test_dispatch_lock_file_is_checked_too(self):
+        self.link(".runs/j.json.lock", self.outside)
+        self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
+
+    def test_paths_that_cannot_be_resolved_are_denied(self):
+        self.link("loop1", self.root / "loop2")
+        self.link("loop2", self.root / "loop1")
+        self.assertIsNotNone(self.harness("inspect-log --log loop1/x.log"))
+        self.assertIsNotNone(self.decide("grok", "read_file", {"target_file": "loop1/x.log"}))
+
+    def test_a_deadline_during_argument_checks_still_replies(self):
+        # The watchdog must answer on the real stdout even while argparse output is captured.
+        script = (
+            "import sys, time\n"
+            "from local_ai_harness import cli, tool_gate\n"
+            "tool_gate.DEADLINE = 1\n"
+            "class SlowParser:\n"
+            "    def parse_args(self, argv):\n"
+            "        time.sleep(5)\n"
+            "cli.build_parser = SlowParser\n"
+            "sys.exit(tool_gate.main(['grok']))\n"
+        )
+        event = {"toolName": "run_terminal_command", "toolInput": {"command": "python harness.py eval"},
+                 "toolInputTruncated": False, "cwd": str(ROOT)}
+        completed = subprocess.run([sys.executable, "-c", script], input=json.dumps(event), cwd=ROOT,
+                                   capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(completed.stdout)["decision"], "deny")
 
     @unittest.skipUnless(os.name == "nt", "Windows drive paths")
     def test_harness_paths_with_a_drive_must_be_absolute(self):

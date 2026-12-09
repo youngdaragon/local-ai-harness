@@ -40,10 +40,10 @@ PASSIVE = {
 # is missing from this set, so an allowed command runs harness.py and nothing else.
 # Letters and digits of any script stay allowed for prompts such as design-guidance.
 HARNESS_COMMAND = re.compile(r"python harness\.py(?: [\w \-./\\:=,+*?'\"]*)?")
-# One harness argument: text in single or double quotes without quotes or backslashes
-# inside, or a bare word. bash and PowerShell then split the command the same way, apart
-# from bash dropping backslashes in bare words, so the gate checks both readings.
-HARNESS_TOKEN = re.compile(r" +(?:'([^'\"\\]+)'|\"([^'\"\\]+)\"|([^ '\"]+))(?= |$)")
+# One harness argument: text in single or double quotes with no quote inside and no
+# backslash at the end, or a bare word. bash and PowerShell then split the command the
+# same way; they may still read backslashes differently, so the gate checks both readings.
+HARNESS_TOKEN = re.compile(r" +(?:'([^'\"]*[^'\"\\])'|\"([^'\"]*[^'\"\\])\"|([^ '\"]+))(?= |$)")
 # Options whose files the harness keeps as its own state, which belongs in `.runs`.
 STATE_OPTIONS = {"job", "records"}
 
@@ -73,6 +73,16 @@ def _target(path, cwd, root, state=False):
     if not candidate.is_absolute():
         candidate = Path(cwd) / candidate
     resolved = os.path.realpath(candidate)
+    # realpath keeps the rest of a path as written when it cannot follow a link, so the
+    # part that exists must resolve completely; a new file below it holds no link.
+    existing = resolved
+    while not os.path.lexists(existing) and os.path.dirname(existing) != existing:
+        existing = os.path.dirname(existing)
+    try:
+        if os.path.realpath(existing, strict=True) != existing:
+            return None
+    except OSError:
+        return None
     inside = _inside(os.path.realpath(root), resolved)
     if inside is None:
         return None
@@ -143,11 +153,14 @@ def _harness_paths(command, root):
                 continue  # the harness stops at the same help text or usage error before opening a file
             for _, action in _path_actions(parser, namespace):
                 value = getattr(namespace, action.dest)
-                if value is action.default:
-                    continue
-                for path in value if isinstance(value, list) else [value]:
-                    if _target(str(path), str(root), root, state=action.dest in STATE_OPTIONS) is None:
-                        return f"harness path {str(path)!r} is outside the repository or holds secrets"
+                if value is action.default and isinstance(value, Path):
+                    value = root / value.relative_to(ROOT)  # a default such as .runs, in the checked root
+                paths = [str(path) for path in (value if isinstance(value, list) else [value]) if path is not None]
+                if action.dest == "job":
+                    paths += [path + ".lock" for path in paths]  # dispatch opens this lock beside the job
+                for path in paths:
+                    if _target(path, str(root), root, state=action.dest in STATE_OPTIONS) is None:
+                        return f"harness path {path!r} is outside the repository or holds secrets"
     except Exception as error:  # a command the gate cannot check does not run
         return f"harness arguments could not be checked ({type(error).__name__})"
     return None
@@ -204,7 +217,8 @@ def main(argv=None):
 
     def give_up():
         if answered.acquire(blocking=False):
-            print(_reply(cli, f"no decision within {DEADLINE} seconds"), flush=True)
+            # The real stdout, since an argument check may have redirected sys.stdout.
+            print(_reply(cli, f"no decision within {DEADLINE} seconds"), file=sys.__stdout__, flush=True)
             os._exit(0)
 
     watchdog = threading.Timer(DEADLINE, give_up)
