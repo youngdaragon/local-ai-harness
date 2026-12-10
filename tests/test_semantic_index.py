@@ -97,6 +97,14 @@ class SemanticIndex(unittest.TestCase):
         self.assertEqual(result.payload["model_calls"], 1)
         self.assertTrue(self.ollama.calls[-1][1]["input"][0].startswith("Instruct: "))
 
+    def test_the_query_asks_for_source_code_as_well_as_documents(self):
+        # Korean questions drifted to Korean documents; naming code in the instruction pulled code answers up.
+        semantic_index.build(self.root, records=self.records)
+        semantic_index.search(self.root, "환불 처리 코드는 어디 있나?", records=self.records)
+        self.assertEqual(self.ollama.calls[-1][1]["input"][0],
+                         "Instruct: Given a question in Korean, retrieve the source code or document passage of the "
+                         "repository that implements or answers it\nQuery: 환불 처리 코드는 어디 있나?")
+
     def test_long_files_are_split_into_bounded_chunks_on_line_ends(self):
         line = "The backup schedule is checked by the deploy queue.\n"
         (self.root / "ops.md").write_text(line * (3 * semantic_index.CHUNK_CHARS // len(line)), encoding="utf-8")
