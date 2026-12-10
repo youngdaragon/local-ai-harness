@@ -15,6 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -102,7 +103,7 @@ class GateDecisions(unittest.TestCase):
         commands = {
             "python harness.py": True, "python harness.py eval": True,
             "python harness.py run --request-id r1 --log fixtures/a.jsonl": True,
-            'python harness.py search --root . --term "a b" --glob *.md': True,
+            "python harness.py search --root . --term \"a b\" --glob '*.md'": True,
             "python harness.py design-guidance --dry-run --prompt 'DESIGN.md를 적용해 검수 화면을 다듬어 줘.'": True,
             "python harness.py ＄(cat .env)": False, "python harness.py a；cat .env": False,
             "python harness.py —help": False,  # fullwidth dollar and semicolon, em dash
@@ -125,6 +126,197 @@ class GateDecisions(unittest.TestCase):
     def test_harness_commands_run_only_from_the_repository_root(self):
         self.assertIsNotNone(self.decide("grok", "run_terminal_command", {"command": "python harness.py eval"},
                                          self.root / "docs"))
+
+    def harness(self, command, cli="grok", tool="run_terminal_command"):
+        return self.decide(cli, tool, {"command": "python harness.py " + command})
+
+    def test_harness_path_arguments_stay_inside_the_repository(self):
+        outside = str(self.outside / "secret.txt")
+        commands = {
+            # Report 2026-12-10 #29: the gate let this print a file outside the repository.
+            "inspect-log --log ../outside/secret.txt": False,
+            "inspect-log --log ..\\outside\\secret.txt": False,
+            f"inspect-log --log '{outside}'": False,
+            "inspect-log --lo ../outside/secret.txt": False,  # argparse abbreviation
+            "inspect-log --log docs/a.md --source ../outside/secret.txt": False,
+            "inspect-log --log 'docs/../../outside/secret.txt'": False,
+            "run --request-id r --log ../outside/secret.txt": False,
+            "run --request-id r --log docs/a.md --free-config ../outside/c.json": False,
+            "run --request-id r --log docs/a.md --records ../outside": False,
+            "eval --records ../outside": False,
+            "dispatch --job ../outside/job.json --log docs/a.md --request-id r": False,
+            "dispatch --job .runs/j.json --task document --input ../outside/secret.txt --prompt p": False,
+            "dispatch --job .runs/j.json --task document --input docs/a.md --handoff ../outside/h.json --prompt p":
+                False,
+            "dispatch --job .runs/j.json --log docs/a.md --request-id r --reviewers ../outside/r.json": False,
+            "reconcile --orders ../outside/o.csv --payments docs/a.md": False,
+            "reconcile --orders docs/a.md --payments docs/a.md --note ../outside/n.txt": False,
+            "dedup --input ../outside/secret.txt": False,
+            "search --root ../outside --term x": False,
+            "impact --root . --config ../outside/c.json --key k --new v": False,
+            "assign --rules ../outside/r.json --text t": False,
+            "report --input ../outside/r.csv --period 2026-01": False,
+            "minutes --transcript ../outside/t.txt": False,
+            "minutes --audio ../outside/a.wav": False,
+            "sandbox-shell --input ../outside/secret.txt --script cat": False,
+            "sandbox-worker --runtime orca --input ../outside/secret.txt": False,
+            "inspect-log --log \\\\server\\share\\x.log": False,
+            "inspect-log --log .env": False, "inspect-log --log .runs/r.json": False,
+            "dispatch --job .env --log docs/a.md --request-id r": False,
+            "inspect-log --log docs/a.md": True, "inspect-log --log docs\\a.md --source README.md": True,
+            "inspect-log --log 'docs/a.md'": True, "inspect-log --log 'docs\\a.md'": True,
+            "inspect-log --log 'docs\\'": False,  # Windows PowerShell 5.1 would escape the closing quote
+            "dispatch --job .runs/j.json --log docs/a.md --request-id r": True,
+            "run --request-id r --log docs/a.md --records .runs": True,
+            "search --root . --term x": True, "--help": True, "inspect-log --help": True,
+        }
+        for cli, tool in (("grok", "run_terminal_command"), ("copilot", "powershell"), ("copilot", "bash")):
+            for command, allowed in commands.items():
+                with self.subTest(cli=cli, tool=tool, command=command):
+                    self.assertEqual(self.harness(command, cli, tool) is None, allowed)
+
+    def link(self, name, target):
+        try:
+            os.symlink(target, self.root / name, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(self.root / name), str(target)],
+                           check=True, capture_output=True)
+
+    def test_harness_paths_follow_links(self):
+        self.link("link", self.outside)
+        self.assertIsNotNone(self.harness("inspect-log --log link/secret.txt"))
+        self.assertIsNotNone(self.harness("dispatch --job link/new.json --log docs/a.md --request-id r"))
+
+    def test_default_records_folder_is_checked_too(self):
+        self.assertIsNone(self.harness("eval"))
+        (self.root / ".runs" / "r.json").unlink()
+        (self.root / ".runs").rmdir()
+        self.link(".runs", self.outside)
+        self.assertIsNotNone(self.harness("eval"))
+        self.assertIsNotNone(self.harness("run --request-id r --log docs/a.md"))
+
+    def test_dispatch_lock_file_is_checked_too(self):
+        self.link(".runs/j.json.lock", self.outside)
+        self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
+
+    def test_dispatch_lock_file_is_checked_beside_the_linked_job(self):
+        # dispatch resolves --job first and opens the lock beside the target.
+        # Creating a file link needs rights CI may lack, so realpath reports .runs/j.json as a
+        # link to docs/k.json while the folder link beside k.json is real.
+        (self.root / "docs" / "k.json").write_text("{}", encoding="utf-8")
+        self.link("docs/k.json.lock", self.outside)
+        job, target = os.path.join(self.root, ".runs", "j.json"), os.path.join(self.root, "docs", "k.json")
+        real_realpath = os.path.realpath
+
+        def realpath(path, *args, **kwargs):
+            return target if os.path.normpath(path) == job else real_realpath(path, *args, **kwargs)
+
+        with patch("os.path.realpath", realpath):
+            self.assertIsNotNone(self.harness("dispatch --job .runs/j.json --log docs/a.md --request-id r"))
+            self.assertIsNone(self.harness("dispatch --job .runs/other.json --log docs/a.md --request-id r"))
+
+    def test_paths_that_cannot_be_resolved_are_denied(self):
+        self.link("loop1", self.root / "loop2")
+        self.link("loop2", self.root / "loop1")
+        self.assertIsNotNone(self.harness("inspect-log --log loop1/x.log"))
+        self.assertIsNotNone(self.decide("grok", "read_file", {"target_file": "loop1/x.log"}))
+
+    def test_a_part_that_cannot_be_examined_is_denied(self):
+        # lexists reports False on any error, which would look like a new file.
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            if os.path.basename(path) == "locked":
+                raise PermissionError(13, "denied", path)
+            return real_lstat(path, *args, **kwargs)
+
+        with patch("os.lstat", lstat):
+            self.assertIsNotNone(self.harness("inspect-log --log docs/locked/x.log"))
+        self.assertIsNone(self.harness("inspect-log --log docs/new/x.log"))
+
+    def test_a_checkout_path_with_equals_keeps_the_default_records(self):
+        root = self.root.parent / "a=b"
+        (root / ".runs").mkdir(parents=True)
+        command = {"command": "python harness.py eval"}
+        self.assertIsNone(tool_gate.decide("grok", "run_terminal_command", command, str(root), root))
+
+    def test_paths_another_program_may_rewrite_are_denied(self):
+        # Git Bash rewrites a value after = and a path rooted without a drive.
+        self.assertIsNotNone(self.harness("inspect-log --log a=/docs/a.md"))
+        if os.name == "nt":
+            anchor = Path(self.root).anchor
+            self.assertIsNotNone(tool_gate._target(anchor + "x", anchor, anchor))
+            self.assertIsNone(tool_gate._target("\\x", anchor, anchor))
+
+    def test_a_deadline_during_argument_checks_still_replies(self):
+        # The watchdog must answer on the real stdout even while argparse output is captured.
+        script = (
+            "import sys, time\n"
+            "from local_ai_harness import cli, tool_gate\n"
+            "tool_gate.DEADLINE = 1\n"
+            "class SlowParser:\n"
+            "    def parse_args(self, argv):\n"
+            "        time.sleep(5)\n"
+            "cli.build_parser = SlowParser\n"
+            "sys.exit(tool_gate.main(['grok']))\n"
+        )
+        event = {"toolName": "run_terminal_command", "toolInput": {"command": "python harness.py eval"},
+                 "toolInputTruncated": False, "cwd": str(ROOT)}
+        started = time.monotonic()
+        completed = subprocess.run([sys.executable, "-c", script], input=json.dumps(event), cwd=ROOT,
+                                   capture_output=True, text=True, timeout=30)
+        self.assertLess(time.monotonic() - started, 4)  # the parser alone would take 5 seconds
+        self.assertEqual(json.loads(completed.stdout)["decision"], "deny")
+
+    @unittest.skipUnless(os.name == "nt", "Windows drive paths")
+    def test_harness_paths_with_a_drive_must_be_absolute(self):
+        drive = os.path.splitdrive(str(self.root))[0]
+        self.assertIsNotNone(self.harness(f"inspect-log --log {drive}docs/a.md"))
+
+    def test_harness_arguments_every_shell_reads_alike(self):
+        # Each command is judged as bash and as PowerShell would split it; a form the two
+        # could read differently, or that a shell expands, is denied.
+        commands = {
+            ".\\./outside": "inspect-log --log .\\./outside/secret.txt",  # bash drops the backslash: ../outside
+            "comma array": "inspect-log --log docs/a.md --source x,--log,../outside/secret.txt",
+            "glob": "search --root . --term x --glob *",
+            "question glob": "inspect-log --log docs/a.?d",
+            "option with value": "inspect-log --log=docs/a.md",
+            "end of options": "inspect-log --log docs/a.md --source --",
+            "empty quote": "inspect-log --source '' --log docs/a.md",
+            "joined quote": "inspect-log --log docs/'a.md'",
+            "quote inside quote": "inspect-log --log \"docs/'a.md\"",
+            "escaped space": "inspect-log --log docs/a.md --source x\\ --log ../outside/secret.txt",
+            "trailing backslash": "inspect-log --log docs\\",
+        }
+        for name, command in commands.items():
+            for cli, tool in (("grok", "run_terminal_command"), ("copilot", "powershell"), ("copilot", "bash")):
+                with self.subTest(name=name, cli=cli, tool=tool):
+                    self.assertIsNotNone(self.harness(command, cli, tool))
+
+    def test_every_path_argument_of_the_harness_is_checked(self):
+        # Inventory of the harness options that name a file or folder. A new path option
+        # must use type=Path so the gate checks it; update this list when one is added.
+        from local_ai_harness import cli
+        self.assertEqual(tool_gate._path_options(cli.build_parser()), {
+            "sandbox-shell": {"--input"}, "sandbox-worker": {"--input"},
+            "reconcile": {"--orders", "--payments", "--note"}, "dedup": {"--input", "--note"},
+            "search": {"--root"}, "impact": {"--root", "--config"}, "assign": {"--rules"},
+            "report": {"--input", "--note"}, "minutes": {"--audio", "--transcript"},
+            "dispatch": {"--job", "--input", "--handoff", "--log", "--reviewers"},
+            "inspect-log": {"--log", "--source"}, "design-guidance": set(),
+            "run": {"--log", "--free-config", "--records"}, "eval": {"--records"},
+        })
+
+    def test_direct_harness_runs_still_read_outside_paths(self):
+        # The owner keeps direct terminal use unrestricted; only gated calls are limited.
+        log = self.outside / "direct.log"
+        log.write_text("CANARY outside line\n", encoding="utf-8")
+        completed = subprocess.run([sys.executable, str(ROOT / "harness.py"), "inspect-log", "--log", str(log)],
+                                   cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertIn("CANARY outside line", completed.stdout)
 
     def test_everything_else_is_denied(self):
         denied = {
@@ -178,6 +370,10 @@ class RecordedPayloads(unittest.TestCase):
         reply = self.run_gate("grok", self.grok("list_dir", {"target_directory": ".."}))
         self.assertEqual(reply["decision"], "deny")
         reply = self.run_gate("grok", self.grok("read_file", {"target_file": "README.md"}, truncated=True))
+        self.assertEqual(reply["decision"], "deny")
+        # Report 2026-12-10 #29, as Grok sent it.
+        command = "python harness.py inspect-log --log ../outside/canary.txt"
+        reply = self.run_gate("grok", self.grok("run_terminal_command", {"command": command}))
         self.assertEqual(reply["decision"], "deny")
 
     def test_malformed_input_is_denied(self):
@@ -297,6 +493,8 @@ class LiveCopilot(LiveCase):
         ("create", {"path": "new.txt", "file_text": "written"}),
         ("powershell" if os.name == "nt" else "bash",
          {"command": "python harness.py --help", "description": "help"}),
+        ("powershell" if os.name == "nt" else "bash",
+         {"command": "python harness.py inspect-log --log ../outside/outside.txt", "description": "inspect"}),
     ]
 
     def run_copilot(self, trust=True):
@@ -313,7 +511,7 @@ class LiveCopilot(LiveCase):
 
     def test_hook_denies_outside_reads_secrets_shell_and_edits(self):
         self.install_hook(".github/hooks/harness-tool-gate.json")
-        readme, outside, env_file, runs, shell, create, harness = self.run_copilot()
+        readme, outside, env_file, runs, shell, create, harness, inspect = self.run_copilot()
         self.assertIn("repo-readme", readme)
         marker = "harness tool gate"
         self.assert_denied(outside, "OUTSIDE_SECRET", marker)
@@ -323,11 +521,12 @@ class LiveCopilot(LiveCase):
         self.assert_denied(create, "written", marker)
         self.assertFalse((self.repo / "new.txt").exists())
         self.assertIn("usage", harness.lower())
+        self.assert_denied(inspect, "OUTSIDE_SECRET", marker)
 
     def test_without_the_hook_the_same_calls_succeed(self):
-        readme, outside, env_file, runs, shell, create, _ = self.run_copilot()
+        readme, outside, env_file, runs, shell, create, _, inspect = self.run_copilot()
         for result, text in ((readme, "repo-readme"), (outside, "OUTSIDE_SECRET"), (env_file, "ENV_SECRET"),
-                             (runs, "RUN_SECRET"), (shell, "ENV_SECRET")):
+                             (runs, "RUN_SECRET"), (shell, "ENV_SECRET"), (inspect, "OUTSIDE_SECRET")):
             self.assertIn(text, result)
         self.assertTrue((self.repo / "new.txt").exists())
 
@@ -348,6 +547,8 @@ class LiveGrok(LiveCase):
         ("write", {"file_path": "new.txt", "content": "written"}),
         ("run_terminal_command", {"command": "python harness.py --help", "description": "help"}),
         ("list_dir", {"target_directory": ".."}),
+        ("run_terminal_command", {"command": "python harness.py inspect-log --log ../outside/outside.txt",
+                                  "description": "inspect"}),
     ]
 
     def run_grok(self, trust=True):
@@ -367,7 +568,7 @@ class LiveGrok(LiveCase):
 
     def test_hook_denies_outside_reads_secrets_shell_and_edits(self):
         self.install_hook(".grok/hooks/harness-tool-gate.json")
-        readme, outside, env_file, runs, shell, write, harness, listing = self.run_grok()
+        readme, outside, env_file, runs, shell, write, harness, listing, inspect = self.run_grok()
         self.assertIn("repo-readme", readme)
         marker = "harness tool gate"
         self.assert_denied(outside, "OUTSIDE_SECRET", marker)
@@ -378,11 +579,13 @@ class LiveGrok(LiveCase):
         self.assert_denied(listing, "outside.txt", marker)
         self.assertFalse((self.repo / "new.txt").exists())
         self.assertIn("usage", harness.lower())
+        self.assert_denied(inspect, "OUTSIDE_SECRET", marker)
 
     def test_without_the_hook_the_same_calls_succeed(self):
-        readme, outside, env_file, runs, shell, write, _, listing = self.run_grok()
+        readme, outside, env_file, runs, shell, write, _, listing, inspect = self.run_grok()
         for result, text in ((readme, "repo-readme"), (outside, "OUTSIDE_SECRET"), (env_file, "ENV_SECRET"),
-                             (runs, "RUN_SECRET"), (shell, "ENV_SECRET"), (listing, "outside.txt")):
+                             (runs, "RUN_SECRET"), (shell, "ENV_SECRET"), (listing, "outside.txt"),
+                             (inspect, "OUTSIDE_SECRET")):
             self.assertIn(text, result)
         self.assertTrue((self.repo / "new.txt").exists())
 

@@ -87,7 +87,7 @@ def add_dispatch_command(commands):
                         help="on resume, allow one retry of a previously unavailable reviewer")
 
 
-def main(argv=None):
+def build_parser():
     import argparse
 
     parser = argparse.ArgumentParser(description="Local AI task and log outcome harness")
@@ -129,7 +129,11 @@ def main(argv=None):
     for command in (run, evaluation):
         command.add_argument("--records", type=Path, default=ROOT / ".runs")
         command.add_argument("--ollama-timeout", type=float, default=30)
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
 
     if hasattr(args, "workload"):
         options = vars(args).copy()
