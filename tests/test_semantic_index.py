@@ -65,9 +65,15 @@ class SemanticIndex(unittest.TestCase):
             self.assertEqual(body["model"], semantic_index.MODEL)
         self.assertTrue(any((self.records / "index").iterdir()))
 
+    def test_small_files_share_one_embedding_call(self):
+        for number in range(5):
+            (self.root / f"note{number}.md").write_bytes(b"refund note" + bytes([10]))
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((len(result.payload["indexed"]), result.payload["model_calls"]), (7, 1))
+
     def test_only_changed_files_are_embedded_again_and_deleted_ones_leave(self):
         semantic_index.build(self.root, records=self.records)
-        before = len(self.ollama.calls)
+        before = len(self.inputs())
         (self.root / "ops.md").write_bytes(b"The deploy queue now waits for the schedule.\n")
         (self.root / "docs" / "billing.md").unlink()
         result = semantic_index.build(self.root, records=self.records)

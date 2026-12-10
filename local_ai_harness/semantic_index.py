@@ -214,7 +214,24 @@ def build(root, *, records=ROOT / ".runs"):
     calls = 0
     index = _load(root, records) or {}
     previous, dimension = index.get("files", {}), index.get("dimension")
-    files, indexed, skipped = {}, [], {}
+    files, indexed, skipped, pending = {}, [], {}, []
+
+    def flush(size):
+        """Embed `size` pending pieces in one call; pieces of several small files share a call."""
+        nonlocal calls, dimension
+        batch, pending[:] = pending[:size], pending[size:]
+        vectors, failure = embed([piece for _, _, _, piece in batch])
+        calls += 1
+        if not failure and dimension is not None and len(vectors[0]) != dimension:
+            failure = "dimension_mismatch"
+        if failure:
+            return failed(failure, file=batch[0][0])
+        dimension = len(vectors[0])
+        for (name, first, last, piece), vector in zip(batch, vectors):
+            files[name]["chunks"].append(
+                {"start_line": first, "end_line": last, "text": piece, "vector": _pack(vector)})
+        return None
+
     try:
         for name, text, reason in _scan(root, records):
             if reason:
@@ -226,23 +243,16 @@ def build(root, *, records=ROOT / ".runs"):
             if previous.get(name, {}).get("sha256") == digest:
                 files[name] = previous[name]
                 continue
-            pieces = list(chunks(text))
-            vectors = []
-            for offset in range(0, len(pieces), BATCH):
-                batch, failure = embed([piece[2] for piece in pieces[offset:offset + BATCH]])
-                calls += 1
-                if failure:
-                    return failed(failure, file=name)
-                if dimension is not None and len(batch[0]) != dimension:
-                    return failed("dimension_mismatch", file=name)
-                dimension = len(batch[0])
-                vectors += batch
-            files[name] = {"sha256": digest, "chunks": [
-                {"start_line": first, "end_line": last, "text": piece, "vector": _pack(vector)}
-                for (first, last, piece), vector in zip(pieces, vectors)]}
+            files[name] = {"sha256": digest, "chunks": []}
+            pending += [(name, first, last, piece) for first, last, piece in chunks(text)]
             indexed.append(name)
+            while len(pending) >= BATCH:
+                if stopped := flush(BATCH):
+                    return stopped
     except _WalkFailed:
         return failed("walk_failed")
+    if pending and (stopped := flush(len(pending))):
+        return stopped
     removed = sorted(set(previous) - set(files))
     _write(_index_path(root, records),
            {"model": MODEL, "root": os.path.realpath(root), "dimension": dimension, "files": files})
