@@ -33,7 +33,9 @@ FILE_LIMIT = 256 * 1024
 CALL_TIMEOUT = 120
 # Vectors are stored as float32; a larger value (or NaN, which fails every comparison) would not survive.
 FLOAT32_MAX = 3.4028234663852886e38
-QUERY_PREFIX = "Instruct: Given a question, retrieve the passages of the repository that answer it\nQuery: "
+# Naming source code keeps Korean questions from drifting to Korean documents (top 5: 35% -> 45% on 40 queries).
+QUERY_PREFIX = ("Instruct: Given a question in Korean, retrieve the source code or document passage of the repository "
+                "that implements or answers it\nQuery: ")
 SKIP_DIRS = {".git", ".runs", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache"}
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
 SECRET_NAMES = {"id_rsa", "id_dsa", "id_ed25519", "id_ecdsa", "credentials.json"}
