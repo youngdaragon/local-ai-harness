@@ -225,7 +225,7 @@ def build(root, *, records=ROOT / ".runs"):
         if not failure and dimension is not None and len(vectors[0]) != dimension:
             failure = "dimension_mismatch"
         if failure:
-            return failed(failure, file=batch[0][0])
+            return failed(failure, files=sorted({name for name, _, _, _ in batch}))
         dimension = len(vectors[0])
         for (name, first, last, piece), vector in zip(batch, vectors):
             files[name]["chunks"].append(

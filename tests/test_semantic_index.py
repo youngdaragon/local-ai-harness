@@ -71,6 +71,11 @@ class SemanticIndex(unittest.TestCase):
         result = semantic_index.build(self.root, records=self.records)
         self.assertEqual((len(result.payload["indexed"]), result.payload["model_calls"]), (7, 1))
 
+    def test_a_failed_shared_call_names_every_file_in_it(self):
+        self.ollama.reply = lambda path, body: 400
+        result = semantic_index.build(self.root, records=self.records)
+        self.assertEqual((result.payload["failure"], result.payload["files"]), ("http_400", ["docs/billing.md", "ops.md"]))
+
     def test_only_changed_files_are_embedded_again_and_deleted_ones_leave(self):
         semantic_index.build(self.root, records=self.records)
         before = len(self.inputs())
