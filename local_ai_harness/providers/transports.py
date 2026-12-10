@@ -27,7 +27,7 @@ TASK_MODELS = {
     "bonsai-2:27b": "f3c4f42086593225d8be9bb4270658d0e05f5232fb2b5e8faa49ef74d2cc843a",
     "gemma4:12b": "6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b",
     "ornith-1.5:9b": "e5df7dcdd8a263994df62d610317e07be0d6af23f96fcbd8543273058fce575e",
-    "qwen3-embedding:0.6b": "PENDING_DIGEST",
+    "qwen3-embedding:0.6b": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
 }
 TASK_PAYLOAD_LIMIT = 768 * 1024
 HTTP_LIMIT = 32_768
