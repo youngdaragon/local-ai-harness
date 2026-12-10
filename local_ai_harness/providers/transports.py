@@ -27,9 +27,12 @@ TASK_MODELS = {
     "bonsai-2:27b": "f3c4f42086593225d8be9bb4270658d0e05f5232fb2b5e8faa49ef74d2cc843a",
     "gemma4:12b": "6114515d63c17436a7c0417d82820ac65ad643e2806c5a3c89cb62846436ed0b",
     "ornith-1.5:9b": "e5df7dcdd8a263994df62d610317e07be0d6af23f96fcbd8543273058fce575e",
+    "qwen3-embedding:0.6b": "ac6da0dfba84a81fdbfbaf330198c33cd77c4cdfc53e8bc50eb581914a15621d",
 }
 TASK_PAYLOAD_LIMIT = 768 * 1024
 HTTP_LIMIT = 32_768
+# One batch of embedding vectors; each 1,024-number vector is about 20 KB as JSON.
+EMBED_LIMIT = 1024 * 1024
 
 
 class InputError(Exception):
@@ -256,7 +259,7 @@ class UpstreamFailure(Exception):
         self.provider_error = provider_error
 
 
-def local_json(method, port, path, payload=None, *, timeout=60):
+def local_json(method, port, path, payload=None, *, timeout=60, limit=HTTP_LIMIT):
     connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request(method, path, payload, {"Content-Type": "application/json"})
@@ -264,8 +267,8 @@ def local_json(method, port, path, payload=None, *, timeout=60):
         if response.status != 200:
             raise UpstreamFailure(f"http_{response.status}", provider_error=http_provider_error(
                 response.status, dict(response.getheaders())))
-        data = response.read(HTTP_LIMIT + 1)
-        if len(data) > HTTP_LIMIT:
+        data = response.read(limit + 1)
+        if len(data) > limit:
             raise UpstreamFailure("output_limit")
         value = strict_json(data)
         if not isinstance(value, dict):
@@ -294,7 +297,7 @@ def ollama_worker():
             raise UpstreamFailure("model_unapproved")
         from local_ai_harness.providers import gateway
         body = strict_json(payload)
-        if not isinstance(body, dict) or body.get("model") != model or mode not in (None, "chat", "generate"):
+        if not isinstance(body, dict) or body.get("model") != model or mode not in (None, "chat", "generate", "embed"):
             raise UpstreamFailure("model_mismatch")
         from local_ai_harness.providers import gpu_queue
         options = body.get("options")
@@ -303,12 +306,13 @@ def ollama_worker():
                 and not (isinstance(options, dict) and options.get("num_gpu") == 0)):
             raise UpstreamFailure("placement_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
-        endpoint = "/api/chat" if mode == "chat" else "/api/generate"
+        endpoint = {"chat": "/api/chat", "embed": "/api/embed"}.get(mode, "/api/generate")
         # This process sends the request, so it holds the GPU slot for as long as the request can run.
         with gpu_queue.slot(model, port, role=role) as queue:
             with gateway.call(model, role, policy="fixed_local"):
                 print("generate", flush=True)
-                generation = local_json("POST", port, endpoint, payload)
+                generation = local_json("POST", port, endpoint, payload,
+                                        limit=EMBED_LIMIT if mode == "embed" else HTTP_LIMIT)
         print(json.dumps({"generation": generation, "gpu_queue": queue}))
     except UpstreamFailure as error:
         reply = {"failure": str(error)}
