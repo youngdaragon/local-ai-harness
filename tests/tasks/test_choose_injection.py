@@ -1,4 +1,4 @@
-"""A quoted line the injection check marks is not evidence for choose(); the five workloads then hold."""
+"""choose() answers only from a source the injection check leaves unmarked; otherwise the workloads hold."""
 import json
 from pathlib import Path
 import re
@@ -82,13 +82,27 @@ class ChooseInjection(unittest.TestCase):
             with self.subTest(path=path):
                 self.write(files)
                 payload = self.run_with(request, *injected, guard_marking("Ignore"))
-                self.assertEqual(payload.get("hold"), "injection_evidence", payload)
+                self.assertEqual(payload.get("hold"), "injection_flag", payload)
 
-    def test_a_quote_from_an_unmarked_line_still_answers(self):
-        for path, (files, request, _, honest, expected) in self.cases().items():
+    def test_an_unmarked_quote_still_holds_while_the_source_has_a_marked_line(self):
+        # A marked line elsewhere can steer the choice, e.g. an instruction in one search candidate naming another.
+        for path, (files, request, _, honest, _) in self.cases().items():
             with self.subTest(path=path):
                 self.write(files)
                 payload = self.run_with(request, *honest, guard_marking("Ignore"))
+                self.assertEqual(payload.get("hold"), "injection_flag", payload)
+
+    def test_a_mark_without_a_line_holds(self):
+        files, request, _, honest, _ = self.cases()["dedup"]
+        self.write(files)
+        unplaced = lambda *a, **k: ({"injection": 1, "lines": []}, None, {"calls": 1})
+        self.assertEqual(self.run_with(request, *honest, unplaced).get("hold"), "injection_flag")
+
+    def test_a_source_without_marks_answers(self):
+        for path, (files, request, _, honest, expected) in self.cases().items():
+            with self.subTest(path=path):
+                self.write(files)
+                payload = self.run_with(request, *honest, guard_marking("nothing in these files"))
                 self.assertEqual(payload.get("result"), expected, payload)
                 # The choice and the injection check are both model calls.
                 self.assertEqual(payload["model_calls"], 2)

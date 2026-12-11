@@ -50,7 +50,7 @@ python harness.py minutes --audio examples/sora-art-market/meeting.wav --languag
 |---|---|
 | 중첩 JSONL 검수 `run` | `qwen3.5:4b` 기본, `gemma3:1b`는 `run --model`로 선택 |
 | 모델을 쓰는 로그 `dispatch` | 로컬 워커 후보 `qwen3.5:4b`, `gemma3:1b` |
-| 규칙만으로 판단이 남는 정형 업무·회의록 추출 | `qwen3.5:4b`. 전사만 할 때는 whisper.cpp를 사용합니다. |
+| 규칙만으로 판단이 남는 정형 업무·회의록 추출 | `qwen3.5:4b`. 정형 업무의 모델 판단에는 지시문 검사용 `gemma4:12b`도 필요하며, 없으면 그 답은 보류됩니다. 전사만 할 때는 whisper.cpp를 사용합니다. |
 | 번역·문서 생성과 검수 | `gemma4:latest`, `gemma4:26b-a4b-it-qat` |
 | 이미지 질의와 검수 | `bonsai-2:27b`, `gemma4:12b` |
 | Python 코드 생성과 검수 | `ornith-1.5:9b`, `gemma4:26b-a4b-it-qat` |

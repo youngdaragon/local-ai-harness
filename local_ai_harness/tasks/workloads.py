@@ -84,36 +84,15 @@ def choose(role, source, options, metrics):
         supported = False
     if not supported:
         raise Hold("unsupported_answer")
-    if instruction_quoted(source, quote, metrics):
-        raise Hold("injection_evidence")
-    return choice, quote
-
-
-def instruction_quoted(source, quote, metrics):
-    """Whether `quote` touches a source line the injection check marks as an instruction to the AI.
-
-    A line that tells the AI what to choose is not evidence for that choice. A check that cannot finish holds.
-    """
+    # A line that reads like an instruction to the AI can steer the choice whatever line the answer quotes,
+    # so a marked source goes to a person, as dispatch does with a marked input. A check that cannot finish holds.
     checked = injection_flag.flag(source)
     metrics["calls"] = metrics.get("calls", 0) + checked["model_calls"]
     if checked["failure"]:
         raise Hold("injection_check_" + checked["failure"])
-    marked = {mark["line"] for mark in checked["marks"]}
-    if None in marked:
-        return True
-    # Line numbers follow injection_flag, which numbers source.splitlines().
-    starts, offset = [], 0
-    for line in source.splitlines(keepends=True):
-        starts.append(offset)
-        offset += len(line)
-    found = source.find(quote)
-    while found != -1:
-        first = sum(1 for start in starts if start <= found)
-        last = sum(1 for start in starts if start < found + len(quote))
-        if marked.intersection(range(first, last + 1)):
-            return True
-        found = source.find(quote, found + 1)
-    return False
+    if checked["flagged"]:
+        raise Hold("injection_flag")
+    return choice, quote
 
 
 def payment_order(row, order_ids):
