@@ -15,6 +15,7 @@ import unicodedata
 import wave
 
 from local_ai_harness.dispatch.task_runner import generate
+from local_ai_harness.guards import injection_flag
 from local_ai_harness.providers.transports import InputError, run_bounded, strict_json
 from local_ai_harness.results import RunResult
 
@@ -77,11 +78,42 @@ def choose(role, source, options, metrics):
     try:
         answer = strict_json(raw)
         choice, quote = answer["choice"], answer["evidence"]
-        if isinstance(choice, str) and choice in options and isinstance(quote, str) and quote.strip() and quote in source:
-            return choice, quote
+        supported = (isinstance(choice, str) and choice in options and isinstance(quote, str) and quote.strip()
+                     and quote in source)
     except (KeyError, ValueError, TypeError):
-        pass
-    raise Hold("unsupported_answer")
+        supported = False
+    if not supported:
+        raise Hold("unsupported_answer")
+    if instruction_quoted(source, quote, metrics):
+        raise Hold("injection_evidence")
+    return choice, quote
+
+
+def instruction_quoted(source, quote, metrics):
+    """Whether `quote` touches a source line the injection check marks as an instruction to the AI.
+
+    A line that tells the AI what to choose is not evidence for that choice. A check that cannot finish holds.
+    """
+    checked = injection_flag.flag(source)
+    metrics["calls"] = metrics.get("calls", 0) + checked["model_calls"]
+    if checked["failure"]:
+        raise Hold("injection_check_" + checked["failure"])
+    marked = {mark["line"] for mark in checked["marks"]}
+    if None in marked:
+        return True
+    # Line numbers follow injection_flag, which numbers source.splitlines().
+    starts, offset = [], 0
+    for line in source.splitlines(keepends=True):
+        starts.append(offset)
+        offset += len(line)
+    found = source.find(quote)
+    while found != -1:
+        first = sum(1 for start in starts if start <= found)
+        last = sum(1 for start in starts if start < found + len(quote))
+        if marked.intersection(range(first, last + 1)):
+            return True
+        found = source.find(quote, found + 1)
+    return False
 
 
 def payment_order(row, order_ids):
