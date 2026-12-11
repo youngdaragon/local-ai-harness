@@ -114,7 +114,7 @@ python harness.py design-guidance --dry-run --prompt '재시도 버튼이 두 �
 | `python harness.py report --input amounts.csv --period 2026-11 --reason 정산` | `YYYY-MM`으로 요청하면 소문자 `date` 열의 날짜를 `YYYY-MM-DD`로 검증하고 해당 월의 `won`만 집계합니다. 사유 판단은 `--note`와 반복 가능한 `--reason-code`로 요청합니다. |
 | `python harness.py minutes --audio meeting.wav --language ko` | 16 kHz 모노 PCM16 WAV(최대 10분)를 전사하고 결정·행동·담당·기한을 추출합니다. `--transcribe-only`는 전사만, `--transcript notes.txt`는 기존 전사문을 사용합니다. |
 
-검색·영향 검토에는 PATH의 ripgrep, 음성에는 whisper.cpp의 `whisper-cli`(또는 `WHISPER_CLI` 경로)와 `WHISPER_MODEL`이 가리키는 GGML 가중치가 필요합니다. CSV 금액은 단일 통화 원 단위 정수입니다. 판단이 남으면 짧은 근거만 로컬 `qwen3.5:4b`에 2,048 컨텍스트로 전달합니다. 배정 결과는 팀 목록이며 모델이 개입하면 원문 인용을 `evidence`에 담습니다. 배정·사유 선택에서는 인용문과 선택된 규칙의 어휘가 연결되어야 합니다. 모델이 답한 원문에 AI에게 하는 지시로 읽히는 줄이 있으면 `gemma4:12b` 지시문 검사가 표시하고, 그 답은 `injection_flag`로 보류됩니다. 검사가 끝나지 못해도 보류합니다. `--reason-code "cancel=승인 취소"`처럼 사용자 용어를 지정할 수 있습니다. 원자료 부족·입력 한도 초과는 보류합니다. 모델이 인용한 전사문에도 음성 인식 오류가 있을 수 있습니다.
+검색·영향 검토에는 PATH의 ripgrep, 음성에는 whisper.cpp의 `whisper-cli`(또는 `WHISPER_CLI` 경로)와 `WHISPER_MODEL`이 가리키는 GGML 가중치가 필요합니다. CSV 금액은 단일 통화 원 단위 정수입니다. 판단이 남으면 짧은 근거만 로컬 `qwen3.5:4b`에 2,048 컨텍스트로 전달합니다. 배정 결과는 팀 목록이며 모델이 개입하면 원문 인용을 `evidence`에 담습니다. 배정·사유 선택에서는 인용문과 선택된 규칙의 어휘가 연결되어야 합니다. 정산·중복 정리·검색·영향 검토·배정·보고에서 모델이 답한 원문에 AI에게 하는 지시로 읽히는 줄이 있으면 `gemma4:12b` 지시문 검사가 표시하고, 그 답은 `injection_flag`로 보류됩니다. 검사가 끝나지 못해도 보류합니다. `--reason-code "cancel=승인 취소"`처럼 사용자 용어를 지정할 수 있습니다. 원자료 부족·입력 한도 초과는 보류합니다. 모델이 인용한 전사문에도 음성 인식 오류가 있을 수 있습니다.
 
 `report`에서 `YYYY-MM`인 기간과 `date` 열을 함께 사용하면 해당 월에 행이 없을 때 0건을 반환합니다. 날짜 열이 없으면 이미 그 달로 선별된 표로 간주합니다. 자유 제목을 사용하면 표 전체를 집계합니다. XLSX의 `date`는 ISO 날짜 문자열과 Excel 날짜 셀을 읽습니다.
 
