@@ -100,6 +100,10 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
     text = body.get("prompt") or "".join(message["content"] for message in body.get("messages", ()))
 
     calls = []
+    if metrics is not None:
+        # A hold at the cap makes no call; dispatch still reads these keys.
+        metrics.update(gpu_queue=None,
+                       provider_observation=review_observation({"model": model, "model_source": "requested"}))
 
     def call(size):
         remaining = deadline - monotonic()

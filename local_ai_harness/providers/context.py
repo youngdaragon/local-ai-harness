@@ -7,6 +7,7 @@ per character. Requests also carry truncate:false and shift:false, so when the e
 emoji) Ollama refuses the prompt instead of cutting it, and the call is repeated one step higher.
 Past the cap the call holds with `context_limit`; nothing is cut.
 """
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ LIMIT = "context_limit"
 NO_CUT = {"truncate": False, "shift": False}
 # /api/show carries the license and template; gemma4:12b's reply is about 36 KB.
 SHOW_LIMIT = 1024 * 1024
+SHOW_SECONDS = 10
 _CAPS = {}
 
 
@@ -29,13 +31,13 @@ def cap(model, port):
     if (model, port) not in _CAPS:
         try:
             shown = local_json("POST", port, "/api/show", json.dumps({"model": model}).encode(),
-                                limit=SHOW_LIMIT)
+                                timeout=SHOW_SECONDS, limit=SHOW_LIMIT)
             serving = shown.get("serving_context_length")
             maxima = [value for key, value in (shown.get("model_info") or {}).items()
                       if key.endswith(".context_length")]
             values = [value for value in (serving, *maxima) if type(value) is int and value > 0]
             _CAPS[(model, port)] = min(values) if serving in values and len(values) > 1 else None
-        except (UpstreamFailure, OSError, ValueError, AttributeError, RecursionError):
+        except (UpstreamFailure, OSError, HTTPException, ValueError, AttributeError, RecursionError):
             return None
     return _CAPS[(model, port)]
 

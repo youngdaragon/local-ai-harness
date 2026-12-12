@@ -135,15 +135,19 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
     if model not in MODELS:
         return stage("model_unapproved", elapsed(start)) | {"model": model}, False
     prompt = _log_prompt(packet)
+    deadline, calls = start + timeout, []
 
     def call(size):
-        metrics, verified = _ask_ollama_once(model, port, timeout, prompt, size, decision, lines)
+        if deadline - monotonic() <= 0:
+            return None, "timeout"
+        metrics, verified = _ask_ollama_once(model, port, deadline - monotonic(), prompt, size, decision, lines)
+        calls.append(metrics["calls"])
         return (metrics, verified), context.OVERFLOW if metrics.get("reason") == context.OVERFLOW else None
 
     answer, failure, record = context.run(model, MAX_INPUT_TOKENS, prompt, MAX_OUTPUT_TOKENS, port=port,
                                           role="verify log outcome", call=call)
-    metrics, verified = answer or (stage(failure, elapsed(start)) | {"model": model}, False)
-    return metrics | {"context": record}, verified
+    metrics, verified = answer or (stage(failure, elapsed(start)) | {"model": model, "gpu_queue": None}, False)
+    return metrics | {"calls": sum(calls), "context": record}, verified
 
 
 def _log_prompt(packet):
@@ -219,6 +223,10 @@ def _ask_ollama_once(model, port, timeout, prompt, size, decision, lines):
         metrics["output_tokens"] = observation["output_tokens"]
         if response.get("model") != model or response.get("remote_model") or response.get("remote_host"):
             metrics["reason"] = "model_mismatch"
+        elif (response.get("done_reason") == "length" and metrics["input_tokens"] is not None
+              and metrics["input_tokens"] + MAX_OUTPUT_TOKENS > size):
+            # With shift off, Ollama shortens num_predict to the room the prompt leaves; more context fixes that.
+            metrics["reason"] = context.OVERFLOW
         elif (response.get("done") is not True or response.get("done_reason") != "stop"
               or metrics["input_tokens"] is None or metrics["output_tokens"] is None
               or not 0 < metrics["input_tokens"] <= size

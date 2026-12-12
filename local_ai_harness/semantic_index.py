@@ -136,8 +136,14 @@ def embed(texts, *, port=None, timeout=CALL_TIMEOUT):
     """
     port = PORT if port is None else port
     texts = list(texts)
+    deadline = monotonic() + timeout
+
+    def call(size):
+        remaining = deadline - monotonic()
+        return (None, "timeout") if remaining <= 0 else _embed_once(texts, port, remaining, size)
+
     vectors, failure, _ = context.run(MODEL, CONTEXT, max(texts, key=len, default=""), 0, port=port,
-                                      role="index text", call=lambda size: _embed_once(texts, port, timeout, size))
+                                      role="index text", call=call)
     return vectors, failure
 
 

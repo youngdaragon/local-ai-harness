@@ -89,6 +89,12 @@ class Escalation(unittest.TestCase):
         self.show = {**show(), "license": "x" * 200_000}
         self.assertEqual(self.run_with("x" * 6000)[2]["to"], 8192)
 
+    def test_a_show_reply_cut_short_holds(self):
+        from http.client import IncompleteRead
+        with patch.object(context, "local_json", side_effect=IncompleteRead(b"")):
+            result = self.run_with("x" * 6000)
+        self.assertEqual(result[:2], (None, context.LIMIT))
+
     def test_an_unknown_cap_holds(self):
         self.show = {"model_info": {}}
         result = self.run_with("x" * 6000)
@@ -161,6 +167,30 @@ class Callers(unittest.TestCase):
         self.assertEqual((content, failure), ("done", None))
         self.assertEqual(self.sizes("/api/generate"), [4096, 8192])
         self.assertEqual(metrics["context"]["reason"], "server_overflow")
+
+    def test_a_hold_before_any_call_still_fills_the_observation_dispatch_reads(self):
+        from local_ai_harness.dispatch.task_runner import generate
+        metrics = {}
+        content, failure, _ = generate(self.ollama.port, "gemma4:12b", "generate", {"prompt": "x" * 40000}, 256,
+                                       4096, metrics=metrics)
+        self.assertEqual((content, failure), (None, context.LIMIT))
+        self.assertEqual(metrics["provider_observation"]["model"], "gemma4:12b")
+        self.assertIsNone(metrics["gpu_queue"])
+        self.assertEqual(metrics["calls"], 0)
+
+    def test_a_log_answer_cut_by_too_little_room_is_retried_larger_and_every_attempt_counts(self):
+        def reply(path, body):
+            if path == "/api/show":
+                return self.answer(path, body)
+            if body["options"]["num_ctx"] == 1024:
+                return {"model": body["model"], "done": True, "done_reason": "length", "prompt_eval_count": 1000,
+                        "eval_count": 24, "response": "{"}
+            return self.answer(path, body)
+        self.ollama.reply = reply
+        metrics, verified = self.check_log(3)
+        self.assertTrue(verified, metrics)
+        self.assertEqual(self.sizes("/api/generate"), [1024, 2048])
+        self.assertEqual(metrics["calls"], 2)
 
     def check_log(self, count):
         from local_ai_harness.log_analysis import ask_ollama
