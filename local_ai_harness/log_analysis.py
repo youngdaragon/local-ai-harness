@@ -10,7 +10,7 @@ from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
 from local_ai_harness.providers.observation import ollama_observation, review_observation
-from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers import context, gpu_queue
 from local_ai_harness.providers.transports import (
     HTTP_LIMIT, MODELS, InputError, UpstreamFailure, adapter_env, run_bounded, strict_json,
 )
@@ -130,24 +130,47 @@ def token(value):
 
 
 def ask_ollama(model, port, timeout, packet, decision, lines):
+    """Verify the decision with the local model; 1,024 tokens unless the packet needs more."""
     start = monotonic()
     if model not in MODELS:
         return stage("model_unapproved", elapsed(start)) | {"model": model}, False
+    prompt = _log_prompt(packet)
+    calls = []
 
+    # Each attempt has the model timeout, as one call did; the doubling steps up to the cap bound the attempts.
+    def call(size):
+        metrics, verified = _ask_ollama_once(model, port, timeout, prompt, size, decision, lines)
+        calls.append(metrics["calls"])
+        return (metrics, verified), context.OVERFLOW if metrics.get("reason") == context.OVERFLOW else None
+
+    answer, failure, record = context.run(model, MAX_INPUT_TOKENS, prompt, MAX_OUTPUT_TOKENS, port=port,
+                                          role="verify log outcome", call=call)
+    metrics, verified = answer or (stage(failure, elapsed(start), sum(calls)) | {"model": model, "gpu_queue": None},
+                                   False)
+    return metrics | {"calls": sum(calls), "context": record}, verified
+
+
+def _log_prompt(packet):
+    return (
+        "The input is a JSON array of matching request_end records. "
+        "Return JSON only. Put the outcome in decision when all outcomes agree, "
+        "or UNKNOWN when they disagree. Set evidence_lines to the list of actual "
+        "line_number values from the input, in order. "
+        "Example: [{\"line_number\":42,\"outcome\":\"FAILED\"}] "
+        "gives {\"decision\":\"FAILED\",\"evidence_lines\":[42]}. "
+        "Input: " + json.dumps([
+            {"line_number": line, "outcome": outcome} for line, outcome in packet["records"]
+        ], separators=(",", ":"))
+    )
+
+
+def _ask_ollama_once(model, port, timeout, prompt, size, decision, lines):
+    start = monotonic()
     payload = json.dumps(gpu_queue.place(model, {
         "model": model,
-        "prompt": (
-            "The input is a JSON array of matching request_end records. "
-            "Return JSON only. Put the outcome in decision when all outcomes agree, "
-            "or UNKNOWN when they disagree. Set evidence_lines to the list of actual "
-            "line_number values from the input, in order. "
-            "Example: [{\"line_number\":42,\"outcome\":\"FAILED\"}] "
-            "gives {\"decision\":\"FAILED\",\"evidence_lines\":[42]}. "
-            "Input: " + json.dumps([
-                {"line_number": line, "outcome": outcome} for line, outcome in packet["records"]
-            ], separators=(",", ":"))
-        ),
+        "prompt": prompt,
         "stream": False,
+        **context.NO_CUT,
         "think": False,
         "format": {
             "type": "object", "required": ["decision", "evidence_lines"],
@@ -158,7 +181,7 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
             "additionalProperties": False,
         },
         "options": {
-            "num_ctx": MAX_INPUT_TOKENS, "num_predict": MAX_OUTPUT_TOKENS, "temperature": 0,
+            "num_ctx": size, "num_predict": MAX_OUTPUT_TOKENS, "temperature": 0,
         },
     })).encode()
     try:
@@ -200,9 +223,13 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
         metrics["output_tokens"] = observation["output_tokens"]
         if response.get("model") != model or response.get("remote_model") or response.get("remote_host"):
             metrics["reason"] = "model_mismatch"
+        elif (response.get("done_reason") == "length" and metrics["input_tokens"] is not None
+              and metrics["input_tokens"] + MAX_OUTPUT_TOKENS > size):
+            # With shift off, Ollama shortens num_predict to the room the prompt leaves; more context fixes that.
+            metrics["reason"] = context.OVERFLOW
         elif (response.get("done") is not True or response.get("done_reason") != "stop"
               or metrics["input_tokens"] is None or metrics["output_tokens"] is None
-              or not 0 < metrics["input_tokens"] <= MAX_INPUT_TOKENS
+              or not 0 < metrics["input_tokens"] <= size
               or not 0 < metrics["output_tokens"] <= MAX_OUTPUT_TOKENS):
             metrics["reason"] = "incomplete_or_token_limit"
         else:

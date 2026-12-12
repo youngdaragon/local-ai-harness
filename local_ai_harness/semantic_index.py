@@ -17,7 +17,7 @@ import tempfile
 from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
-from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers import context, gpu_queue
 from local_ai_harness.providers.transports import EMBED_LIMIT, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.results import RunResult
 from local_ai_harness.tool_gate import _inside
@@ -130,10 +130,21 @@ def chunks(text):
 
 
 def embed(texts, *, port=None, timeout=CALL_TIMEOUT):
-    """Return (vectors, failure) for `texts` from the pinned embedding model on the CPU."""
+    """Return (vectors, failure) for `texts` from the pinned embedding model on the CPU.
+
+    num_ctx is CONTEXT unless the longest text needs more.
+    """
     port = PORT if port is None else port
-    body = gpu_queue.place(MODEL, {"model": MODEL, "input": list(texts), "truncate": False,
-                                   "options": {"num_ctx": CONTEXT}})
+    texts = list(texts)
+    # Each attempt has the call timeout; the doubling steps up to the cap bound the attempts.
+    vectors, failure, _ = context.run(MODEL, CONTEXT, max(texts, key=len, default=""), 0, port=port,
+                                      role="index text", call=lambda size: _embed_once(texts, port, timeout, size))
+    return vectors, failure
+
+
+def _embed_once(texts, port, timeout, size):
+    body = gpu_queue.place(MODEL, {"model": MODEL, "input": texts, "truncate": False,
+                                   "options": {"num_ctx": size}})
     wait_seconds, env = gpu_queue.worker_wait(MODEL)
     try:
         exit_reason, data = run_bounded(

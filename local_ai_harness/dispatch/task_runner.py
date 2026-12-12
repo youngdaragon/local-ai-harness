@@ -6,7 +6,7 @@ from time import monotonic
 
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
-from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers import context as context_size, gpu_queue
 from local_ai_harness.providers.observation import ollama_observation, review_observation
 from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
@@ -93,10 +93,42 @@ def read_request(task, input_path, source_language, target_language, prompt):
 
 
 def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output",
-             timeout=60, wait=None):
+             timeout=60, wait=None, deadline=None):
+    """Return (content, failure, elapsed ms). `context` is the task's num_ctx; a longer input raises it.
+
+    `deadline` (a monotonic time) stops a retry at a larger num_ctx once the caller's time is up.
+    """
+    start = monotonic()
+    text = body.get("prompt") or "".join(message["content"] for message in body.get("messages", ()))
+
+    calls = []
+    if metrics is not None:
+        # A hold at the cap makes no call; dispatch still reads these keys.
+        metrics.update(gpu_queue=None,
+                       provider_observation=review_observation({"model": model, "model_source": "requested"}))
+
+    # Each attempt has `timeout` plus its GPU wait, as one call did; the doubling steps up to the cap bound the
+    # attempts, and the guards stop at their own deadline.
+    def call(size):
+        if calls and deadline is not None and monotonic() >= deadline:
+            return None, "timeout"
+        content, failure, _ = _generate_once(port, model, mode, body, predict, size, metrics=metrics, role=role,
+                                             timeout=timeout, wait=wait)
+        calls.append((metrics or {}).get("calls", 0))
+        return content, failure
+
+    content, failure, record = context_size.run(model, context, text, predict, port=port, role=role, call=call)
+    if metrics is not None:
+        # A refused attempt reached the model too, so it counts.
+        metrics.update(calls=sum(calls), context=record)
+    return content, failure, round((monotonic() - start) * 1000)
+
+
+def _generate_once(port, model, mode, body, predict, context, *, metrics, role, timeout, wait):
     start = monotonic()
     options = {"temperature": 0, "seed": 42, "num_ctx": context, "num_predict": predict}
-    request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, "options": options})
+    request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, **context_size.NO_CUT,
+                                      "options": options})
     options = request["options"]
     payload = json.dumps(request, ensure_ascii=False).encode()
     try:
@@ -137,6 +169,10 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
         if response["model"] != model or response.get("remote_host") or response.get("remote_model"):
             return None, "model_mismatch", elapsed_ms
         if response.get("done_reason") == "length":
+            prompt_tokens = response.get("prompt_eval_count")
+            # With shift off, Ollama shortens num_predict to the room the prompt leaves; more context fixes that.
+            if type(prompt_tokens) is int and prompt_tokens + predict > context:
+                return None, context_size.OVERFLOW, elapsed_ms
             return None, "generation_limit", elapsed_ms
         if response.get("done") is not True or response.get("done_reason") != "stop":
             return None, "incomplete_output", elapsed_ms
