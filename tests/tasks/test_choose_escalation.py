@@ -70,8 +70,8 @@ class LongSource(unittest.TestCase):
             workloads.choose("corrected order", source, ["A-7", "B-9"], {})
         seen = "".join(shown)
         self.assertGreater(len(shown), 1)
-        for number in range(1, 402):
-            self.assertIn(f"\n{number}| " if number > 1 else "1| ", seen)
+        for number, line in enumerate(source.splitlines(), 1):
+            self.assertIn(f"{number}| {line}\n", seen)
 
     def test_a_source_past_the_cap_holds_with_context_limit(self):
         source = "filler line\n" * 4000 + "Order A-7 was corrected to B-9."

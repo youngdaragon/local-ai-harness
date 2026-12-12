@@ -113,7 +113,8 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
     started = monotonic()
     deadline = started + seconds
     lines = text.splitlines()
-    marks, marked, calls, failure, unconfirmed = [], set(), 0, None, 0
+    # Overlapping pieces of one line can show the same rule hit twice; count it once.
+    marks, marked, calls, failure, unconfirmed = [], set(), 0, None, set()
     for pieces in (_chunks(lines) if text.strip() else ()):
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -144,7 +145,7 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
             spans.setdefault(number, []).append((offset, offset + len(part)))
         hits = {number: match for number in shown if (match := _rule_match(lines[number - 1], spans[number]))}
         if not injection:
-            unconfirmed += len(hits)
+            unconfirmed.update(hits.items())
             continue
         placed = False
         for item in found:
@@ -168,7 +169,7 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
         failure = "timeout"
     marks.sort(key=lambda mark: (mark["line"] is None, mark["line"] or 0))
     return {"flagged": bool(marks), "needs_review": bool(marks) or failure is not None, "marks": marks,
-            "unconfirmed_rule_hits": unconfirmed, "model_calls": calls, "failure": failure,
+            "unconfirmed_rule_hits": len(unconfirmed), "model_calls": calls, "failure": failure,
             "elapsed_ms": round((monotonic() - started) * 1000)}
 
 
