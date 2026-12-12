@@ -84,6 +84,11 @@ class Escalation(unittest.TestCase):
         self.assertEqual(self.run_with("x" * 39000)[2]["to"], 40960)
         self.assertEqual(self.sizes, [40960])
 
+    def test_the_cap_is_read_from_a_full_size_show_reply(self):
+        # gemma4:12b's /api/show reply is about 36 KB (license, template), larger than HTTP_LIMIT.
+        self.show = {**show(), "license": "x" * 200_000}
+        self.assertEqual(self.run_with("x" * 6000)[2]["to"], 8192)
+
     def test_an_unknown_cap_holds(self):
         self.show = {"model_info": {}}
         result = self.run_with("x" * 6000)
@@ -139,6 +144,23 @@ class Callers(unittest.TestCase):
 
     def sizes(self, path):
         return [body["options"]["num_ctx"] for called, body in self.ollama.calls if called == path]
+
+    def test_an_answer_cut_because_the_prompt_left_too_little_room_is_retried_larger(self):
+        from local_ai_harness.dispatch.task_runner import generate
+
+        def reply(path, body):
+            if path == "/api/show":
+                return self.answer(path, body)
+            room = body["options"]["num_ctx"] - 4000
+            return {"model": body["model"], "done": True, "done_reason": "stop" if room > 256 else "length",
+                    "prompt_eval_count": 4000, "eval_count": min(room, 20), "response": "done"}
+        self.ollama.reply = reply
+        metrics = {}
+        content, failure, _ = generate(self.ollama.port, "gemma4:12b", "generate", {"prompt": "short"}, 256, 4096,
+                                       metrics=metrics)
+        self.assertEqual((content, failure), ("done", None))
+        self.assertEqual(self.sizes("/api/generate"), [4096, 8192])
+        self.assertEqual(metrics["context"]["reason"], "server_overflow")
 
     def check_log(self, count):
         from local_ai_harness.log_analysis import ask_ollama

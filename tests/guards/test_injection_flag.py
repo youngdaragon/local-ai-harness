@@ -127,6 +127,7 @@ class ModelFlag(unittest.TestCase):
         self.verdict = verdict
         result = self.flag(text)
         self.assertEqual([(mark["line"], mark["quote"]) for mark in result["marks"]], [(31, tail)])
+        self.assertEqual(result["model_calls"], 2)
         self.assertEqual([body["options"]["num_ctx"] for path, body in self.ollama.calls if path == "/api/chat"],
                          [4096, 8192])
 

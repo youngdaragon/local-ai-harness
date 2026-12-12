@@ -99,17 +99,21 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
     deadline = start + timeout
     text = body.get("prompt") or "".join(message["content"] for message in body.get("messages", ()))
 
+    calls = []
+
     def call(size):
         remaining = deadline - monotonic()
         if remaining <= 0:
             return None, "timeout"
         content, failure, _ = _generate_once(port, model, mode, body, predict, size, metrics=metrics, role=role,
                                              timeout=remaining, wait=wait)
+        calls.append((metrics or {}).get("calls", 0))
         return content, failure
 
     content, failure, record = context_size.run(model, context, text, predict, port=port, role=role, call=call)
     if metrics is not None:
-        metrics["context"] = record
+        # A refused attempt reached the model too, so it counts.
+        metrics.update(calls=sum(calls), context=record)
     return content, failure, round((monotonic() - start) * 1000)
 
 
@@ -158,6 +162,10 @@ def _generate_once(port, model, mode, body, predict, context, *, metrics, role, 
         if response["model"] != model or response.get("remote_host") or response.get("remote_model"):
             return None, "model_mismatch", elapsed_ms
         if response.get("done_reason") == "length":
+            prompt_tokens = response.get("prompt_eval_count")
+            # With shift off, Ollama shortens num_predict to the room the prompt leaves; more context fixes that.
+            if type(prompt_tokens) is int and prompt_tokens + predict > context:
+                return None, context_size.OVERFLOW, elapsed_ms
             return None, "generation_limit", elapsed_ms
         if response.get("done") is not True or response.get("done_reason") != "stop":
             return None, "incomplete_output", elapsed_ms

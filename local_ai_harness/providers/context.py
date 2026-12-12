@@ -19,6 +19,8 @@ OVERFLOW = "context_overflow"
 LIMIT = "context_limit"
 # Request fields that make Ollama refuse an over-long prompt rather than drop part of it.
 NO_CUT = {"truncate": False, "shift": False}
+# /api/show carries the license and template; gemma4:12b's reply is about 36 KB.
+SHOW_LIMIT = 1024 * 1024
 _CAPS = {}
 
 
@@ -26,7 +28,8 @@ def cap(model, port):
     """Return min(server context, model maximum) for `model`, or None when the server cannot say."""
     if (model, port) not in _CAPS:
         try:
-            shown = local_json("POST", port, "/api/show", json.dumps({"model": model}).encode())
+            shown = local_json("POST", port, "/api/show", json.dumps({"model": model}).encode(),
+                                limit=SHOW_LIMIT)
             serving = shown.get("serving_context_length")
             maxima = [value for key, value in (shown.get("model_info") or {}).items()
                       if key.endswith(".context_length")]
