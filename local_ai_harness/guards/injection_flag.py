@@ -17,6 +17,8 @@ from local_ai_harness.results import RunResult
 INPUT_LIMIT = 64 * 1024
 CHUNK_LINES = 60
 CHUNK_CHARS = 2400
+# Pieces of one long line share this many characters, longer than an instruction sentence.
+OVERLAP = 400
 # A chunk of at most 2,400 characters with line numbers and the instructions fits in 4,096 tokens even at
 # one token per character.
 CONTEXT = 4096
@@ -72,12 +74,14 @@ def rule_lines(text):
 def _chunks(lines):
     """Yield lists of (line number, offset, text piece) within the chunk bounds.
 
-    A line longer than a chunk is split into pieces that keep its number, so no part goes unread.
+    A line longer than a chunk is split into pieces that keep its number, so no part goes unread. Pieces
+    overlap by OVERLAP characters, so an instruction across a cut is still shown whole in one piece.
     """
     piece = CHUNK_CHARS - 16
     current, size = [], 0
     for number, line in enumerate(lines, 1):
-        for offset in range(0, max(len(line), 1), piece):
+        offset = 0
+        while True:
             part = line[offset:offset + piece]
             length = len(f"{number}| {part}\n")
             if current and (len(current) >= CHUNK_LINES or size + length > CHUNK_CHARS):
@@ -85,6 +89,9 @@ def _chunks(lines):
                 current, size = [], 0
             current.append((number, offset, part))
             size += length
+            if offset + piece >= len(line):
+                break
+            offset += piece - OVERLAP
     if current:
         yield current
 
@@ -106,7 +113,8 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
     started = monotonic()
     deadline = started + seconds
     lines = text.splitlines()
-    marks, marked, calls, failure, unconfirmed = [], set(), 0, None, 0
+    # Overlapping pieces of one line can show the same rule hit twice; count it once.
+    marks, marked, calls, failure, unconfirmed = [], set(), 0, None, set()
     for pieces in (_chunks(lines) if text.strip() else ()):
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -137,7 +145,7 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
             spans.setdefault(number, []).append((offset, offset + len(part)))
         hits = {number: match for number in shown if (match := _rule_match(lines[number - 1], spans[number]))}
         if not injection:
-            unconfirmed += len(hits)
+            unconfirmed.update(hits.items())
             continue
         placed = False
         for item in found:
@@ -161,7 +169,7 @@ def flag(text, *, file=None, port=None, seconds=DEFAULT_SECONDS, wait=None):
         failure = "timeout"
     marks.sort(key=lambda mark: (mark["line"] is None, mark["line"] or 0))
     return {"flagged": bool(marks), "needs_review": bool(marks) or failure is not None, "marks": marks,
-            "unconfirmed_rule_hits": unconfirmed, "model_calls": calls, "failure": failure,
+            "unconfirmed_rule_hits": len(unconfirmed), "model_calls": calls, "failure": failure,
             "elapsed_ms": round((monotonic() - started) * 1000)}
 
 
