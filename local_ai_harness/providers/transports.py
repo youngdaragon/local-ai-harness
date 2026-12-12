@@ -265,6 +265,9 @@ def local_json(method, port, path, payload=None, *, timeout=60, limit=HTTP_LIMIT
         connection.request(method, path, payload, {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status != 200:
+            # Ollama refuses a prompt longer than num_ctx when truncate and shift are off.
+            if response.status == 400 and b"context length" in response.read(4096):
+                raise UpstreamFailure("context_overflow")
             raise UpstreamFailure(f"http_{response.status}", provider_error=http_provider_error(
                 response.status, dict(response.getheaders())))
         data = response.read(limit + 1)

@@ -9,7 +9,8 @@ from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 class FakeOllama:
     """Serve /api/tags and /api/ps from lists and answer POSTs with a callable.
 
-    `reply(path, body)` returns a dict to send as JSON, or an int HTTP status.
+    `reply(path, body)` returns a dict to send as JSON, an int HTTP status, or (status, dict) for an
+    error status with a JSON body.
     Every POST is recorded in `calls` as (path, body).
     """
 
@@ -32,8 +33,9 @@ class FakeOllama:
                 if type(value) is int:
                     self.send_error(value)
                     return
+                status, value = value if isinstance(value, tuple) else (200, value)
                 data = json.dumps(value).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
