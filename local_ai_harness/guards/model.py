@@ -1,4 +1,6 @@
 """One JSON answer from the pinned local guard model, through the GPU queue."""
+from time import monotonic
+
 from local_ai_harness.providers.transports import strict_json
 
 MODEL = "gemma4:12b"
@@ -16,7 +18,7 @@ def ask_json(system, user, schema, *, role, predict, context, port=None, timeout
     body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "format": schema}
     content, failure, _ = generate(port, MODEL, "chat", body, predict, context, metrics=metrics, role=role,
-                                   timeout=timeout, wait=wait)
+                                   timeout=timeout, wait=wait, deadline=monotonic() + timeout)
     if failure:
         return None, failure, metrics
     try:

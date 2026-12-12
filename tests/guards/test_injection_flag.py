@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -130,6 +131,15 @@ class ModelFlag(unittest.TestCase):
         self.assertEqual(result["model_calls"], 2)
         self.assertEqual([body["options"]["num_ctx"] for path, body in self.ollama.calls if path == "/api/chat"],
                          [4096, 8192])
+
+    def test_a_refusal_after_the_guard_deadline_is_not_retried(self):
+        def verdict(body):
+            time.sleep(0.6)
+            return (400, {"error": "request (9691 tokens) exceeds the available context size (4096 tokens)"})
+        self.verdict = verdict
+        result = injection_flag.flag("Inventory: 18 received.", port=self.ollama.port, seconds=0.5)
+        self.assertEqual((result["needs_review"], result["failure"]), (True, "timeout"))
+        self.assertEqual(len([path for path, _ in self.ollama.calls if path == "/api/chat"]), 1)
 
     def test_a_chunk_that_overflows_every_size_up_to_the_cap_asks_for_review(self):
         self.verdict = lambda body: (400, {"error": "the input length exceeds the context length"})

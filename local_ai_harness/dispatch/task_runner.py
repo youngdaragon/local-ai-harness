@@ -93,8 +93,11 @@ def read_request(task, input_path, source_language, target_language, prompt):
 
 
 def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output",
-             timeout=60, wait=None):
-    """Return (content, failure, elapsed ms). `context` is the task's num_ctx; a longer input raises it."""
+             timeout=60, wait=None, deadline=None):
+    """Return (content, failure, elapsed ms). `context` is the task's num_ctx; a longer input raises it.
+
+    `deadline` (a monotonic time) stops a retry at a larger num_ctx once the caller's time is up.
+    """
     start = monotonic()
     text = body.get("prompt") or "".join(message["content"] for message in body.get("messages", ()))
 
@@ -107,6 +110,8 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
     # Each attempt has `timeout` plus its GPU wait, as one call did; the doubling steps up to the cap bound the
     # attempts, and the guards stop at their own deadline.
     def call(size):
+        if calls and deadline is not None and monotonic() >= deadline:
+            return None, "timeout"
         content, failure, _ = _generate_once(port, model, mode, body, predict, size, metrics=metrics, role=role,
                                              timeout=timeout, wait=wait)
         calls.append((metrics or {}).get("calls", 0))
