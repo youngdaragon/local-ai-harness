@@ -96,7 +96,6 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
              timeout=60, wait=None):
     """Return (content, failure, elapsed ms). `context` is the task's num_ctx; a longer input raises it."""
     start = monotonic()
-    deadline = start + timeout
     text = body.get("prompt") or "".join(message["content"] for message in body.get("messages", ()))
 
     calls = []
@@ -105,12 +104,11 @@ def generate(port, model, mode, body, predict, context, *, metrics=None, role="g
         metrics.update(gpu_queue=None,
                        provider_observation=review_observation({"model": model, "model_source": "requested"}))
 
+    # Each attempt has `timeout` plus its GPU wait, as one call did; the doubling steps up to the cap bound the
+    # attempts, and the guards stop at their own deadline.
     def call(size):
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            return None, "timeout"
         content, failure, _ = _generate_once(port, model, mode, body, predict, size, metrics=metrics, role=role,
-                                             timeout=remaining, wait=wait)
+                                             timeout=timeout, wait=wait)
         calls.append((metrics or {}).get("calls", 0))
         return content, failure
 

@@ -1,5 +1,6 @@
 import json
 import os
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -191,6 +192,30 @@ class Callers(unittest.TestCase):
         self.assertTrue(verified, metrics)
         self.assertEqual(self.sizes("/api/generate"), [1024, 2048])
         self.assertEqual(metrics["calls"], 2)
+
+    def test_a_long_gpu_wait_before_a_refusal_does_not_stop_the_retry(self):
+        from local_ai_harness import log_analysis
+        attempts = []
+
+        def once(model, port, timeout, prompt, size, decision, lines):
+            attempts.append(timeout)
+            if size == 1024:
+                time.sleep(0.3)  # The slot wait is budgeted apart from the model timeout.
+                return log_analysis.stage(context.OVERFLOW, 300, 1), False
+            return log_analysis.stage("verified", 10, 1), True
+        with patch.object(log_analysis, "_ask_ollama_once", side_effect=once):
+            metrics, verified = log_analysis.ask_ollama("gemma3:1b", self.ollama.port, 0.2, {"records": [[1, "OK"]]},
+                                                         "OK", [1])
+        self.assertTrue(verified, metrics)
+        self.assertEqual(attempts, [0.2, 0.2])
+
+    def test_a_log_hold_after_a_call_leaves_token_counts_unknown(self):
+        from local_ai_harness import log_analysis
+        with patch.object(log_analysis, "_ask_ollama_once",
+                          return_value=(log_analysis.stage(context.OVERFLOW, 5, 1), False)):
+            metrics, verified = self.check_log(1)
+        self.assertFalse(verified)
+        self.assertEqual((metrics["reason"], metrics["calls"], metrics["input_tokens"]), (context.LIMIT, 6, None))
 
     def check_log(self, count):
         from local_ai_harness.log_analysis import ask_ollama

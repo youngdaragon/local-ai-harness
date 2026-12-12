@@ -135,18 +135,18 @@ def ask_ollama(model, port, timeout, packet, decision, lines):
     if model not in MODELS:
         return stage("model_unapproved", elapsed(start)) | {"model": model}, False
     prompt = _log_prompt(packet)
-    deadline, calls = start + timeout, []
+    calls = []
 
+    # Each attempt has the model timeout, as one call did; the doubling steps up to the cap bound the attempts.
     def call(size):
-        if deadline - monotonic() <= 0:
-            return None, "timeout"
-        metrics, verified = _ask_ollama_once(model, port, deadline - monotonic(), prompt, size, decision, lines)
+        metrics, verified = _ask_ollama_once(model, port, timeout, prompt, size, decision, lines)
         calls.append(metrics["calls"])
         return (metrics, verified), context.OVERFLOW if metrics.get("reason") == context.OVERFLOW else None
 
     answer, failure, record = context.run(model, MAX_INPUT_TOKENS, prompt, MAX_OUTPUT_TOKENS, port=port,
                                           role="verify log outcome", call=call)
-    metrics, verified = answer or (stage(failure, elapsed(start)) | {"model": model, "gpu_queue": None}, False)
+    metrics, verified = answer or (stage(failure, elapsed(start), sum(calls)) | {"model": model, "gpu_queue": None},
+                                   False)
     return metrics | {"calls": sum(calls), "context": record}, verified
 
 
