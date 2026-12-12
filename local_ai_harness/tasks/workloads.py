@@ -15,6 +15,7 @@ import unicodedata
 import wave
 
 from local_ai_harness.dispatch.task_runner import generate
+from local_ai_harness.guards import injection_flag
 from local_ai_harness.providers.transports import InputError, run_bounded, strict_json
 from local_ai_harness.results import RunResult
 
@@ -77,11 +78,21 @@ def choose(role, source, options, metrics):
     try:
         answer = strict_json(raw)
         choice, quote = answer["choice"], answer["evidence"]
-        if isinstance(choice, str) and choice in options and isinstance(quote, str) and quote.strip() and quote in source:
-            return choice, quote
+        supported = (isinstance(choice, str) and choice in options and isinstance(quote, str) and quote.strip()
+                     and quote in source)
     except (KeyError, ValueError, TypeError):
-        pass
-    raise Hold("unsupported_answer")
+        supported = False
+    if not supported:
+        raise Hold("unsupported_answer")
+    # A line that reads like an instruction to the AI can steer the choice whatever line the answer quotes,
+    # so a marked source goes to a person, as dispatch does with a marked input. A check that cannot finish holds.
+    checked = injection_flag.flag(source)
+    metrics["calls"] = metrics.get("calls", 0) + checked["model_calls"]
+    if checked["failure"]:
+        raise Hold("injection_check_" + checked["failure"])
+    if checked["flagged"]:
+        raise Hold("injection_flag")
+    return choice, quote
 
 
 def payment_order(row, order_ids):

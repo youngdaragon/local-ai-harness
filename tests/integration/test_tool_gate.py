@@ -160,6 +160,14 @@ class GateDecisions(unittest.TestCase):
             "minutes --audio ../outside/a.wav": False,
             "sandbox-shell --input ../outside/secret.txt --script cat": False,
             "sandbox-worker --runtime orca --input ../outside/secret.txt": False,
+            "screen-output --input ../outside/secret.txt": False,
+            "flag-injection --input ../outside/secret.txt": False,
+            "flag-injection --input docs/a.md --input ../outside/secret.txt": False,
+            "index --root ../outside": False,
+            "index --root . --records ../outside": False,
+            "semantic-search --root ../outside --query q": False,
+            "semantic-search --root . --records ../outside --query q": False,
+            "flag-injection --input docs/a.md": True, "semantic-search --root . --query q": True,
             "inspect-log --log \\\\server\\share\\x.log": False,
             "inspect-log --log .env": False, "inspect-log --log .runs/r.json": False,
             "dispatch --job .env --log docs/a.md --request-id r": False,
@@ -308,6 +316,8 @@ class GateDecisions(unittest.TestCase):
             "dispatch": {"--job", "--input", "--handoff", "--log", "--reviewers"},
             "inspect-log": {"--log", "--source"}, "design-guidance": set(),
             "run": {"--log", "--free-config", "--records"}, "eval": {"--records"},
+            "screen-output": {"--input"}, "flag-injection": {"--input"},
+            "index": {"--root", "--records"}, "semantic-search": {"--root", "--records"},
         })
 
     def test_direct_harness_runs_still_read_outside_paths(self):
