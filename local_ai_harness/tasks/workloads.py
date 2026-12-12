@@ -65,11 +65,10 @@ def choose(role, source, options, metrics):
     prompt = ("Select a supported option or abstain. Return JSON with choice and evidence. "
               "Use an exact quote from source supporting the choice. Use null for uncertainty.\n" +
               json.dumps({"task": role, "source": source, "options": options}, ensure_ascii=False))
-    if len(prompt.encode()) > 2200:
-        raise Hold("evidence_limit")
     attempt = {}
     schema = {"type": "object", "required": ["choice", "evidence"], "properties": {
         "choice": {"enum": [*options, None]}, "evidence": {"type": "string"}}}
+    # 2048 is the floor; a longer source raises num_ctx, and one past the cap holds with context_limit.
     raw, failure, _ = generate(11434, "qwen3.5:4b", "generate", {"prompt": prompt, "format": schema},
                                192, 2048, metrics=attempt, role="resolve a bounded evidence question")
     metrics["calls"] = metrics.get("calls", 0) + attempt.get("calls", 0)
@@ -642,8 +641,6 @@ def minutes(args, metrics):
                 UNCONFIRMED_MINUTES.search(value) for value in (confirmed_decision, owner, confirmed_action, deadline)):
             raise Hold("unconfirmed_minutes")
         return {"transcript": transcript, **dict(zip(fields, (decision, owner, action, deadline)))}
-    if len(transcript.encode()) > 1900:
-        raise Hold("evidence_limit")
     prompt = ("Extract the confirmed meeting outcome. Use exact excerpts as values for decision, owner, action "
               "and deadline. Use null for uncertain or unassigned fields.\n" + transcript)
     schema = {"type": "object", "required": list(fields), "additionalProperties": False,
