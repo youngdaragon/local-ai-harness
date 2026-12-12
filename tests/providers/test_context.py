@@ -97,16 +97,75 @@ class Escalation(unittest.TestCase):
 
 
 class Transport(unittest.TestCase):
-    def test_a_context_length_refusal_is_named_overflow(self):
-        ollama = FakeOllama(self, reply=lambda path, body: (400, {
-            "error": "the input length exceeds the context length"}))
-        with self.assertRaisesRegex(UpstreamFailure, "^context_overflow$"):
-            local_json("POST", ollama.port, "/api/chat", b"{}")
+    def test_a_context_refusal_is_named_overflow(self):
+        # Texts Ollama 0.40.22 returned for gemma4:12b with and without truncate/shift (measured).
+        for error in ("the prompt is longer than the context length currently available to the model; shorten "
+                      "the prompt, adjust the context length in settings, or use a model with a longer context length",
+                      "request (9691 tokens) exceeds the available context size (4096 tokens), try increasing it",
+                      "the input length exceeds the context length"):
+            with self.subTest(error):
+                ollama = FakeOllama(self, reply=lambda path, body: (400, {"error": error}))
+                with self.assertRaisesRegex(UpstreamFailure, "^context_overflow$"):
+                    local_json("POST", ollama.port, "/api/chat", b"{}")
 
     def test_another_bad_request_keeps_its_status(self):
         ollama = FakeOllama(self, reply=lambda path, body: (400, {"error": "invalid format"}))
         with self.assertRaisesRegex(UpstreamFailure, "^http_400$"):
             local_json("POST", ollama.port, "/api/chat", b"{}")
+
+
+class Callers(unittest.TestCase):
+    """The log check and the semantic index keep their value for short input and raise it for long input."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict(os.environ, {"HARNESS_GPU_QUEUE": directory.name, "HARNESS_GATEWAY_TRACES": directory.name})
+        env.start()
+        self.addCleanup(env.stop)
+        context._CAPS.clear()
+        self.addCleanup(context._CAPS.clear)
+        from local_ai_harness.providers.transports import MODELS, TASK_MODELS
+        self.ollama = FakeOllama(self, tags=[*MODELS, *TASK_MODELS], reply=self.answer)
+
+    def answer(self, path, body):
+        if path == "/api/show":
+            return {"serving_context_length": 32768, "model_info": {"x.context_length": 32768}}
+        if path == "/api/embed":
+            return {"model": body["model"], "embeddings": [[0.5, 0.5] for _ in body["input"]]}
+        lines = [record["line_number"] for record in json.loads(body["prompt"].split("Input: ", 1)[1])]
+        return {"model": body["model"], "done": True, "done_reason": "stop", "prompt_eval_count": len(body["prompt"]),
+                "eval_count": 5, "response": json.dumps({"decision": "OK", "evidence_lines": lines})}
+
+    def sizes(self, path):
+        return [body["options"]["num_ctx"] for called, body in self.ollama.calls if called == path]
+
+    def check_log(self, count):
+        from local_ai_harness.log_analysis import ask_ollama
+        lines = list(range(1, count + 1))
+        return ask_ollama("gemma3:1b", self.ollama.port, 30, {"records": [[n, "OK"] for n in lines]}, "OK", lines)
+
+    def test_a_short_log_packet_keeps_1024(self):
+        metrics, verified = self.check_log(3)
+        self.assertTrue(verified, metrics)
+        self.assertEqual(self.sizes("/api/generate"), [1024])
+        self.assertIsNone(metrics["context"])
+
+    def test_a_long_log_packet_is_raised_and_still_verified(self):
+        # The transport takes at most 4,096 bytes for the log check, about 100 records.
+        metrics, verified = self.check_log(80)
+        self.assertTrue(verified, metrics)
+        self.assertEqual(self.sizes("/api/generate"), [4096])
+        self.assertEqual(metrics["context"]["from"], 1024)
+
+    def test_short_index_chunks_keep_2048_and_a_long_one_raises_the_batch(self):
+        from local_ai_harness import semantic_index
+        port = self.ollama.port
+        self.assertIsNone(semantic_index.embed(["short", "text"], port=port)[1])
+        self.assertIsNone(semantic_index.embed(["short", "x" * 3000], port=port)[1])
+        self.assertEqual(self.sizes("/api/embed"), [2048, 4096])
+        self.assertEqual([body["truncate"] for called, body in self.ollama.calls if called == "/api/embed"],
+                         [False, False])
 
 
 if __name__ == "__main__":

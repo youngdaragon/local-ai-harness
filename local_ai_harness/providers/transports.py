@@ -5,6 +5,7 @@ from ctypes import wintypes
 import json
 import os
 from queue import Empty, Queue
+import re
 import signal
 import subprocess
 import sys
@@ -265,8 +266,10 @@ def local_json(method, port, path, payload=None, *, timeout=60, limit=HTTP_LIMIT
         connection.request(method, path, payload, {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status != 200:
-            # Ollama refuses a prompt longer than num_ctx when truncate and shift are off.
-            if response.status == 400 and b"context length" in response.read(4096):
+            # Ollama refuses a prompt longer than num_ctx when truncate and shift are off, and on runners that
+            # cannot shift context. 0.40.22 says "...exceeds the available context size..." or "...longer than
+            # the context length...".
+            if response.status == 400 and re.search(rb"context (?:length|size)", response.read(4096)):
                 raise UpstreamFailure("context_overflow")
             raise UpstreamFailure(f"http_{response.status}", provider_error=http_provider_error(
                 response.status, dict(response.getheaders())))

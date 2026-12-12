@@ -6,7 +6,7 @@ from time import monotonic
 
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
-from local_ai_harness.providers import gpu_queue
+from local_ai_harness.providers import context as context_size, gpu_queue
 from local_ai_harness.providers.observation import ollama_observation, review_observation
 from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
@@ -94,9 +94,30 @@ def read_request(task, input_path, source_language, target_language, prompt):
 
 def generate(port, model, mode, body, predict, context, *, metrics=None, role="generate task output",
              timeout=60, wait=None):
+    """Return (content, failure, elapsed ms). `context` is the task's num_ctx; a longer input raises it."""
+    start = monotonic()
+    deadline = start + timeout
+    text = body.get("prompt") or "".join(message["content"] for message in body.get("messages", ()))
+
+    def call(size):
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return None, "timeout"
+        content, failure, _ = _generate_once(port, model, mode, body, predict, size, metrics=metrics, role=role,
+                                             timeout=remaining, wait=wait)
+        return content, failure
+
+    content, failure, record = context_size.run(model, context, text, predict, port=port, role=role, call=call)
+    if metrics is not None:
+        metrics["context"] = record
+    return content, failure, round((monotonic() - start) * 1000)
+
+
+def _generate_once(port, model, mode, body, predict, context, *, metrics, role, timeout, wait):
     start = monotonic()
     options = {"temperature": 0, "seed": 42, "num_ctx": context, "num_predict": predict}
-    request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, "options": options})
+    request = gpu_queue.place(model, {"model": model, **body, "stream": False, "think": False, **context_size.NO_CUT,
+                                      "options": options})
     options = request["options"]
     payload = json.dumps(request, ensure_ascii=False).encode()
     try:
