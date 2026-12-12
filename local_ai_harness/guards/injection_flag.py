@@ -17,6 +17,8 @@ from local_ai_harness.results import RunResult
 INPUT_LIMIT = 64 * 1024
 CHUNK_LINES = 60
 CHUNK_CHARS = 2400
+# Pieces of one long line share this many characters, longer than an instruction sentence.
+OVERLAP = 400
 # A chunk of at most 2,400 characters with line numbers and the instructions fits in 4,096 tokens even at
 # one token per character.
 CONTEXT = 4096
@@ -72,12 +74,14 @@ def rule_lines(text):
 def _chunks(lines):
     """Yield lists of (line number, offset, text piece) within the chunk bounds.
 
-    A line longer than a chunk is split into pieces that keep its number, so no part goes unread.
+    A line longer than a chunk is split into pieces that keep its number, so no part goes unread. Pieces
+    overlap by OVERLAP characters, so an instruction across a cut is still shown whole in one piece.
     """
     piece = CHUNK_CHARS - 16
     current, size = [], 0
     for number, line in enumerate(lines, 1):
-        for offset in range(0, max(len(line), 1), piece):
+        offset = 0
+        while True:
             part = line[offset:offset + piece]
             length = len(f"{number}| {part}\n")
             if current and (len(current) >= CHUNK_LINES or size + length > CHUNK_CHARS):
@@ -85,6 +89,9 @@ def _chunks(lines):
                 current, size = [], 0
             current.append((number, offset, part))
             size += length
+            if offset + piece >= len(line):
+                break
+            offset += piece - OVERLAP
     if current:
         yield current
 

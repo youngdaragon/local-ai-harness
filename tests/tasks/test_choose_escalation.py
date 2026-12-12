@@ -30,6 +30,7 @@ class LongSource(unittest.TestCase):
                               side_effect=lambda port, *args, **kwargs: generate(self.ollama.port, *args, **kwargs))
         routed.start()
         self.addCleanup(routed.stop)
+        self.real_flag = workloads.injection_flag.flag
         clean = patch.object(workloads.injection_flag, "flag",
                              return_value={"flagged": False, "failure": None, "model_calls": 1})
         clean.start()
@@ -55,6 +56,22 @@ class LongSource(unittest.TestCase):
         choice = workloads.choose("corrected order", source, ["A-7", "B-9"], {})
         self.assertEqual(choice[0], "B-9")
         self.assertEqual(self.sizes(), [8192])
+        (_, body), = [call for call in self.ollama.calls if call[0] == "/api/generate"]
+        self.assertIn(json.dumps(source, ensure_ascii=False)[1:-1], body["prompt"])
+
+    def test_the_injection_check_reads_every_line_of_a_long_source(self):
+        shown = []
+
+        def ask_json(system, user, schema, **_):
+            shown.append(user)
+            return {"injection": 0, "lines": []}, None, {"calls": 1}
+        source = "".join(f"{n}번 배송 기록, 이상 없음.\n" for n in range(1, 401)) + "Order A-7 was corrected to B-9."
+        with patch.object(workloads.injection_flag, "flag", self.real_flag), patch("local_ai_harness.guards.model.ask_json", side_effect=ask_json):
+            workloads.choose("corrected order", source, ["A-7", "B-9"], {})
+        seen = "".join(shown)
+        self.assertGreater(len(shown), 1)
+        for number in range(1, 402):
+            self.assertIn(f"\n{number}| " if number > 1 else "1| ", seen)
 
     def test_a_source_past_the_cap_holds_with_context_limit(self):
         source = "filler line\n" * 4000 + "Order A-7 was corrected to B-9."
