@@ -8,6 +8,7 @@
 - `dispatch`의 워커 후보 배정과 명시적으로 설정한 외부 어댑터의 사전 평가에는 Laya가 사용됩니다. `python -m pip install --target .runs/laya laya==0.5.3` 후 `python route_laya.py --preload`로 영어 체크포인트를 준비합니다. 공유 설치의 경우 `HARNESS_LAYA_ROOT`를 `laya/`와 `laya-cache/`가 있는 디렉터리로 지정합니다. 실행 중에는 오프라인으로 읽습니다.
 - 로컬 Ollama 전송기와 OpenCode 로컬 어댑터는 태그·다이제스트를 대조하고 `remote_model`이나 `remote_host`가 표시된 모델을 거절합니다. 외부 어댑터는 Laya 사전 평가를 한 번 거칩니다. 평가에는 최대 35초를 쓰며, 사전 평가와 어댑터 실행은 전체 한도(`run` 15초, `dispatch` 50초)를 공유합니다. 후보와 신뢰도 0.65 이상이 일치하면 `laya`, 유효한 보류 또는 저신뢰 결과에서 평가 후보를 사용하면 `evaluated_fallback`으로 기록합니다.
 - 게이트웨이는 `.runs/gateway/`에 호출별 JSONL을 남깁니다. `adapter_start`는 외부 어댑터 프로세스 시작 시도를, `backend_start`는 Ollama 전송 또는 내장 OpenCode 추론 명령 시작 시도를 기록합니다. 외부 어댑터의 실제 추론 수는 어댑터 자체 기록으로 확인합니다. 검증된 로컬 경로는 `policy: fixed_local`, 명시적인 OpenCode Console 경로는 `policy: free_console`으로 기록합니다. `HARNESS_GATEWAY_TRACES`로 경로를 바꿀 수 있습니다.
+- 로컬 Ollama 호출의 `num_ctx`는 작업별 최소값(choose 2048, guard 4096, 로그 검증 1024, 색인 2048, 작업 실행 4096/8192)입니다. 입력 문자 수와 출력 한도에 여유 256을 더한 값이 이를 넘으면 2배씩 올립니다. 상한은 `/api/show`의 `serving_context_length`(서버가 실제로 쓰는 값)와 모델 최대 컨텍스트 중 작은 값입니다. 요청에는 `truncate:false`, `shift:false`를 넣습니다. 그래서 Ollama는 긴 프롬프트를 자르지 않고 거부하며, 하네스는 한 단계 올려 다시 부릅니다. 상한으로도 모자라면 `context_limit`로 보류합니다. 승급할 때마다 작업, 모델, 원래 값, 올린 값, 사유가 같은 폴더의 `context.jsonl`에 기록됩니다.
 - Jev 라우팅은 기본으로 꺼져 있습니다. `dispatch --use-jev`를 지정하면 Laya의 저신뢰 작업에 대해 외부 OpenCode 모델에 완료 기준과 근거 요약을 보내 경로 선택을 요청합니다.
 
 ## 파일 실행과 검증
