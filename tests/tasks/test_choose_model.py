@@ -7,17 +7,17 @@ from unittest.mock import patch
 from local_ai_harness import cli
 from local_ai_harness.tasks import workloads
 from local_ai_harness.tasks.workloads import AssignRequest, run_workload
-from tests.tasks.test_choose_injection import ChooseInjection, guard_marking
+from tests.tasks import test_choose_injection as shared
 
 LARGE = "gemma4:26b-a4b-it-qat"
 
 
 class ChooseModel(unittest.TestCase):
     # Reuse the shared-path fixtures without running ChooseInjection's own tests a second time.
-    setUp, write = ChooseInjection.setUp, ChooseInjection.write
+    setUp, write = shared.ChooseInjection.setUp, shared.ChooseInjection.write
 
     def cases(self):
-        cases = ChooseInjection.cases(self)
+        cases = shared.ChooseInjection.cases(self)
         cases["assign"] = ({"rules.json": json.dumps({"support": ["printers"], "design": ["posters"]})},
                            AssignRequest(rules=self.root / "rules.json", text="my printer is jammed"),
                            None, ("support", "my printer is jammed"), ["support"])
@@ -31,7 +31,7 @@ class ChooseModel(unittest.TestCase):
             metrics["calls"] = 1
             return json.dumps({"choice": choice, "evidence": quote}), None, 0
         with patch.object(workloads, "generate", side_effect=generate), \
-                patch("local_ai_harness.guards.model.ask_json", side_effect=guard_marking()):
+                patch("local_ai_harness.guards.model.ask_json", side_effect=shared.guard_marking()):
             payload = run_workload(request=request).payload
         return models, payload
 

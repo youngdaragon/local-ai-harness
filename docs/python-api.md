@@ -61,7 +61,7 @@ with TemporaryDirectory() as directory:
 | `ReportRequest` | `input`, `period` | `sheet`, `reason`, `note`, `reason_code`, `model` |
 | `MinutesRequest` | `transcript` 또는 `audio` 중 정확히 하나 | `language="auto"`, `transcribe_only=False` |
 
-`orders`, `payments`, `input`, `note`, `root`, `config`, `rules`, `transcript`, `audio`는 파일 또는 디렉터리 경로입니다. `ImpactRequest.new`는 JSON 문자열입니다. 숫자 10은 `new="10"`, 문자열 10은 `new='"10"'`으로 전달합니다. `related`와 `reason_code`에는 문자열 목록이나 튜플을 전달합니다. `model`의 기본값은 `"qwen3.5:4b"`이고 `"gemma4:26b-a4b-it-qat"`만 더 받습니다. 다른 값은 `model_unapproved` 오류입니다. 그 외 생략 가능한 값의 기본값은 `None`입니다.
+`orders`, `payments`, `input`, `note`, `root`, `config`, `rules`, `transcript`, `audio`는 파일 또는 디렉터리 경로입니다. `ImpactRequest.new`는 JSON 문자열입니다. 숫자 10은 `new="10"`, 문자열 10은 `new='"10"'`으로 전달합니다. `related`와 `reason_code`에는 문자열 목록이나 튜플을 전달합니다. `model`의 기본값은 `"qwen3.5:4b"`이고 `"gemma4:26b-a4b-it-qat"`만 더 받습니다. 다른 값은 `model_unapproved` 오류입니다. 26b는 밤샘·한가할 때용이며 고정 RAM이 약 10GB 필요하므로 다른 큰 프로그램을 끄고 쓰세요. 그 외 생략 가능한 값의 기본값은 `None`입니다.
 
 ```python
 from pathlib import Path
