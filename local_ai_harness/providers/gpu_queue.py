@@ -142,7 +142,8 @@ def _gpu_models(model, port, fetch, deadline):
     """Names of other models that hold VRAM now.
 
     Ollama can leave /api/ps unanswered for seconds while it frees a large model, so a timed-out
-    request is asked again until `deadline`, and a repeat may not outlast it; any other failure stops at once.
+    request is asked again until `deadline`, each repeat given no more time than is left; any other failure
+    stops at once.
     """
     timeout = CATALOG_TIMEOUT
     while True:
@@ -155,6 +156,8 @@ def _gpu_models(model, port, fetch, deadline):
                 raise UpstreamFailure("gpu_state_unavailable") from error
             sleep(POLL_SECONDS)
             timeout = min(CATALOG_TIMEOUT, deadline - monotonic())
+            if timeout <= 0:  # a late wake-up
+                raise UpstreamFailure("gpu_state_unavailable") from error
         except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
             raise UpstreamFailure("gpu_state_unavailable") from error
     # Ollama always reports size_vram; an entry without it leaves VRAM use unknown.
