@@ -199,6 +199,8 @@ class GpuQueue(QueueFixture):
                     self.fail("ran without knowing what holds VRAM")
         self.assertEqual(str(caught.exception), "gpu_state_unavailable")
         self.assertGreater(len(asked), 1)
+        # A repeat may not wait past the deadline that bounds the whole unload.
+        self.assertTrue(all(0 < timeout <= 0.3 for _, timeout in asked[1:]))
         self.assertFalse(gpu_queue.status()["locked"])
 
     def test_a_cpu_model_does_not_wait_for_the_gpu(self):
