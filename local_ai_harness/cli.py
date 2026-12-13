@@ -13,6 +13,7 @@ from local_ai_harness.paths import ROOT
 from local_ai_harness.providers.transports import MODELS
 from local_ai_harness.results import RunResult
 from local_ai_harness.sandbox_shell import run_sandbox_shell
+from local_ai_harness.tasks.workloads import CHOOSE_MODEL, CHOOSE_MODELS
 
 
 def add_workload_commands(commands):
@@ -57,6 +58,10 @@ def add_workload_commands(commands):
     form.add_argument("--reason")
     form.add_argument("--note", type=Path)
     form.add_argument("--reason-code", action="append")
+
+    for parser in (orders, names, lookup, change, assignment, form):
+        parser.add_argument("--model", choices=CHOOSE_MODELS, default=CHOOSE_MODEL,
+                            help="model for a judgment the rules leave open; the 26b pins about 10 GB of RAM")
 
     meeting = command("minutes", MinutesRequest)
     group = meeting.add_mutually_exclusive_group(required=True)

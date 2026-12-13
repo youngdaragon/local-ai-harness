@@ -59,7 +59,12 @@ class Hold(Exception):
     pass
 
 
-def choose(role, source, options, metrics):
+CHOOSE_MODEL = "qwen3.5:4b"
+# gemma4:26b-a4b-it-qat answers choose more often but pins about 10 GB of RAM, so it runs only when picked.
+CHOOSE_MODELS = (CHOOSE_MODEL, "gemma4:26b-a4b-it-qat")
+
+
+def choose(role, source, options, metrics, model=CHOOSE_MODEL):
     if not source.strip() or not options:
         raise Hold("missing_evidence")
     prompt = ("Select a supported option or abstain. Return JSON with choice and evidence. "
@@ -69,7 +74,7 @@ def choose(role, source, options, metrics):
     schema = {"type": "object", "required": ["choice", "evidence"], "properties": {
         "choice": {"enum": [*options, None]}, "evidence": {"type": "string"}}}
     # 2048 is the floor; a longer source raises num_ctx, and one past the cap holds with context_limit.
-    raw, failure, _ = generate(11434, "qwen3.5:4b", "generate", {"prompt": prompt, "format": schema},
+    raw, failure, _ = generate(11434, model, "generate", {"prompt": prompt, "format": schema},
                                192, 2048, metrics=attempt, role="resolve a bounded evidence question")
     metrics["calls"] = metrics.get("calls", 0) + attempt.get("calls", 0)
     if failure:
@@ -109,11 +114,11 @@ def payment_order(row, order_ids):
     return None, "memo", memo
 
 
-def corrected_order(memo, order_ids, note_path, metrics):
+def corrected_order(memo, order_ids, note_path, metrics, model):
     options = sorted(k for k in order_ids if re.search(r"(?<!\w)" + re.escape(k) + r"(?!\w)", memo))
     note = read(note_path)
     key, quote = choose("resolve payment order ID; cite the correction",
-                        memo + "\nCorrection: " + note, options, metrics)
+                        memo + "\nCorrection: " + note, options, metrics, model)
     if quote not in note or not re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", quote):
         raise Hold("unsupported_order")
     return key, "note", quote
@@ -153,7 +158,7 @@ def reconcile(args, metrics):
             if key is None:
                 if not note:
                     raise Hold("unassigned_payment")
-                key, _, _ = corrected_order(memo, order_ids, note, metrics)
+                key, _, _ = corrected_order(memo, order_ids, note, metrics, getattr(args, "model", CHOOSE_MODEL))
                 note = None
             balances[key] += won
         return {key: value for key, value in balances.items() if value}
@@ -198,7 +203,8 @@ def reconciliation_details(args, metrics):
                 if not args.note or correction_used:
                     raise Hold("unassigned_payment")
                 correction_used = True
-                key, field, basis = corrected_order(basis, order_ids, args.note, metrics)
+                key, field, basis = corrected_order(basis, order_ids, args.note, metrics,
+                                                    getattr(args, "model", CHOOSE_MODEL))
         except (Hold, ValueError, OSError, InputError) as error:
             report["unassigned"].append({**evidence, "id": row["id"], "memo": row.get("memo", ""),
                                          "reason": str(error)})
@@ -244,7 +250,8 @@ def dedup(args, metrics):
         if len(names) == 1:
             result[key] = next(iter(names))
         elif args.note:
-            name, quote = choose(f"official name for {key}", read(args.note), sorted(names), metrics)
+            name, quote = choose(f"official name for {key}", read(args.note), sorted(names), metrics,
+                                 getattr(args, "model", CHOOSE_MODEL))
             if name not in quote:
                 raise Hold("unsupported_name")
             result[key] = name
@@ -330,7 +337,8 @@ def search(args, metrics):
         candidates.update(matches(args.root, term, args.glob))
     if not candidates:
         raise Hold("no_matches")
-    key, quote = choose(args.term, "\n".join(f"{k} {v}" for k, v in candidates.items()), list(candidates), metrics)
+    key, quote = choose(args.term, "\n".join(f"{k} {v}" for k, v in candidates.items()), list(candidates), metrics,
+                        getattr(args, "model", CHOOSE_MODEL))
     if quote not in candidates[key]:
         raise Hold("unsupported_match")
     return {key: candidates[key]}
@@ -363,7 +371,8 @@ def impact(args, metrics):
             raise Hold("no_references")
 
         key, quote = choose(f"reference affected by change to {args.key} from {old} to {new}",
-                            "\n".join(f"{k} {v}" for k, v in candidates.items()), list(candidates), metrics)
+                            "\n".join(f"{k} {v}" for k, v in candidates.items()), list(candidates), metrics,
+                            getattr(args, "model", CHOOSE_MODEL))
         if quote not in candidates[key]:
             raise Hold("unsupported_reference")
         hits = {key: candidates[key]}
@@ -505,7 +514,7 @@ def assign(args, metrics):
     # Preserve the full original wording on the usual fallback path.
     source = args.text if positive == clauses else "\n".join(positive)
     team, quote = choose("assign request using rules " + json.dumps(rules, ensure_ascii=False),
-                         source, possible, metrics)
+                         source, possible, metrics, getattr(args, "model", CHOOSE_MODEL))
     if quote not in args.text or not supports(quote, rules[team]):
         raise Hold("unsupported_assignment")
     metrics["evidence"] = quote
@@ -546,7 +555,7 @@ def report(args, metrics):
                 raise InputError("invalid_reason_code")
             definitions[code] = description.strip() or code
         reason, quote = choose("select report reason " + json.dumps(definitions, ensure_ascii=False),
-                               read(args.note), list(definitions), metrics)
+                               read(args.note), list(definitions), metrics, getattr(args, "model", CHOOSE_MODEL))
         if not supports(quote, [definitions[reason], reason]):
             raise Hold("unsupported_reason")
         metrics["evidence"] = quote
@@ -670,6 +679,7 @@ class ReconcileRequest:
     payments_sheet: str | None = None
     note: Path | None = None
     details: bool = False
+    model: str = CHOOSE_MODEL
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -679,6 +689,7 @@ class DedupRequest:
     note: Path | None = None
     details: bool = False
     task_id: str | None = None
+    model: str = CHOOSE_MODEL
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -687,6 +698,7 @@ class SearchRequest:
     term: str
     glob: str = "*"
     related: Sequence[str] = ()
+    model: str = CHOOSE_MODEL
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -697,12 +709,14 @@ class ImpactRequest:
     new: str
     glob: str = "*"
     related: Sequence[str] = ()
+    model: str = CHOOSE_MODEL
 
 
 @dataclass(frozen=True, kw_only=True)
 class AssignRequest:
     rules: Path
     text: str
+    model: str = CHOOSE_MODEL
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -713,6 +727,7 @@ class ReportRequest:
     reason: str | None = None
     note: Path | None = None
     reason_code: Sequence[str] | None = None
+    model: str = CHOOSE_MODEL
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -738,6 +753,8 @@ def run_workload(*, request: WorkloadRequest) -> RunResult:
     try:
         if isinstance(request, MinutesRequest) and (request.audio is None) == (request.transcript is None):
             raise InputError("minutes_requires_one_input")
+        if getattr(request, "model", CHOOSE_MODEL) not in CHOOSE_MODELS:
+            raise InputError("model_unapproved")
         result = {"result": _WORKLOADS[type(request)](request, metrics)}
         code = 0
         if getattr(request, "details", False):
