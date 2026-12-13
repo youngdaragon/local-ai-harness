@@ -150,10 +150,11 @@ def _gpu_models(model, port, fetch, deadline):
             loaded = fetch("GET", port, "/api/ps", timeout=timeout).get("models")
             break
         except TimeoutError as error:
+            # Give up at once when the pause before the repeat would use up the deadline.
+            if deadline - monotonic() <= POLL_SECONDS:
+                raise UpstreamFailure("gpu_state_unavailable") from error
             sleep(POLL_SECONDS)
             timeout = min(CATALOG_TIMEOUT, deadline - monotonic())
-            if timeout <= 0:
-                raise UpstreamFailure("gpu_state_unavailable") from error
         except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
             raise UpstreamFailure("gpu_state_unavailable") from error
     # Ollama always reports size_vram; an entry without it leaves VRAM use unknown.
