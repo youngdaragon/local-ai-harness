@@ -117,7 +117,7 @@ class DispatchTasks(unittest.TestCase):
 
         def without_timing(value):
             if isinstance(value, dict):
-                return {k: without_timing(v) for k, v in value.items() if k not in ("elapsed_ms", "wait_ms")}
+                return {k: without_timing(v) for k, v in value.items() if k not in ("elapsed_ms", "wait_ms", "memory")}
             if isinstance(value, list):
                 return [without_timing(item) for item in value]
             return value

@@ -67,7 +67,20 @@ python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 
 하네스의 Ollama 호출은 프로세스가 달라도 GPU 모델을 한 번에 하나만 올립니다. 요청을 보내는 프로세스가 사용자별 상태 폴더(Windows `%LOCALAPPDATA%\local-ai-harness\gpu`, `HARNESS_GPU_QUEUE`로 바꿀 때는 절대 경로)의 파일 잠금을 요청이 끝날 때까지 잡습니다. VRAM에 다른 모델이 있으면 내리고 `/api/ps`에서 내려간 것을 확인한 뒤 `keep_alive` 2분으로 요청합니다. `/api/ps`가 시간 안에 답하지 않으면(큰 모델을 내리는 중일 때) 내림 기한 30초 안에서 다시 묻습니다. 확인하지 못하면 `gpu_unload_failed` 또는 `gpu_state_unavailable`로 멈춥니다. 작은 모델(`gemma3:1b`, `qwen3-embedding:0.6b`)은 `num_gpu=0`으로 CPU에서 돌려 대기열을 거치지 않습니다. 배치는 [`gpu_queue.PLACEMENT`](../local_ai_harness/providers/gpu_queue.py) 한 곳에서 정합니다.
 
-기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패하며, 로그 검수는 다른 검수 모델로 넘기지 않고 검토 필요로 남깁니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
+기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`, 아래 `memory`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패하며, 로그 검수는 다른 검수 모델로 넘기지 않고 검토 필요로 남깁니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
+
+#### 모델 적재 메모리 측정
+
+`gpu_queue.memory`에는 요청 하나의 시스템 메모리 기록이 붙습니다. Ollama는 적재가 끝난 모델만 `/api/ps`에 보여 주므로, `/api/ps`를 지켜보는 방식으로는 적재 중 메모리 변화를 잡지 못합니다. 그래서 요청을 보내는 프로세스가 Windows 카운터(`GlobalMemoryStatusEx`, 페이지 파일은 `NtQuerySystemInformation`)를 요청 전, 요청 중 0.5초마다, 요청 후에 읽습니다. 측정만 하며 요청을 보류하거나 거부하지 않고, 모델도 내리지 않습니다. 읽기가 실패하면 `status: "failed"`로 남기고 요청은 그대로 진행합니다. Windows가 아니면 `status: "skipped"`, `reason: "not_windows"`입니다. Ollama에는 요청을 더 보내지 않으며, 요청 후 `/api/ps`만 한 번 읽습니다. [측정 코드](../local_ai_harness/providers/memory_watch.py)
+
+| 묶음 | 값(바이트) |
+|---|---|
+| `before` | `avail_phys` 남은 물리 RAM, `avail_commit` 커밋 한도까지 남은 양(`ullAvailPageFile`), `commit_limit`, `pagefile_used` 페이지 파일 사용량, `pagefile_size` 페이지 파일 할당 크기(시스템 관리 페이지 파일은 메모리가 모자라면 커집니다) |
+| `estimate` | `need_bytes` = 모델 파일 크기(`/api/tags`의 `size`) + `kv_bytes`, `shortfall_bytes` = `need_bytes` − 요청 전 `avail_phys`(음수면 0) |
+| `during` | `min_avail_phys`, `min_avail_commit`, `max_pagefile_used`, `max_pagefile_size`, `samples` |
+| `after` | `used_phys` = 요청 전 `avail_phys` − 요청 중 최저값, `need_minus_used`, Ollama가 본 분할 `ollama_size`·`ollama_vram`·`ollama_ram`(= size − size_vram) |
+
+예상 필요량은 모델 전체를 호스트 메모리에 올린다고 보는 상한입니다. VRAM에 얼마를 둘지는 Ollama가 적재하면서 정하기 때문입니다. KV 캐시는 층마다 2바이트 × KV 헤드 수 × (키 길이 + 값 길이)를 토큰 수만큼 셉니다. 슬라이딩 창 층은 창 크기(1,024토큰)까지만 셉니다. 값은 `/api/show`의 `model_info`에서 가져와 `KV_LAYOUT`에 적어 둔 `gemma4:26b-a4b-it-qat`·`gemma4:12b`만 셉니다. 다른 모델(하이브리드 qwen35, KV 공유 층이 있는 `gemma4:latest`)은 `kv_bytes: null`로 남기고 모델 파일 크기만 씁니다. 26b는 num_ctx 8192에서 378 MB, 16384에서 546 MB로 추정되고, Ollama 로그는 460 MB와 620 MB였습니다. 계산 버퍼만큼 약 80 MB 낮게 나옵니다.
 
 ### Laya
 
