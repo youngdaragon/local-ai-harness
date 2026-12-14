@@ -257,7 +257,9 @@ class QueuedCalls(QueueFixture):
         content, failure, _ = generate(self.ollama.port, "gemma4:12b", "generate", {"prompt": "hi"}, 16, 512,
                                        metrics=metrics)
         self.assertEqual((content, failure), ("hello", None))
-        self.assertEqual(metrics["gpu_queue"], {"device": "gpu", "wait_ms": 0, "unloaded": []})
+        queue = dict(metrics["gpu_queue"])
+        self.assertIn(queue.pop("memory")["status"], ("measured", "skipped"))  # readings vary from run to run
+        self.assertEqual(queue, {"device": "gpu", "wait_ms": 0, "unloaded": []})
         [(path, body)] = self.ollama.calls
         self.assertEqual(body["keep_alive"], gpu_queue.KEEP_ALIVE)
         self.assertNotIn("num_gpu", body["options"])

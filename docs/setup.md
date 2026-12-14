@@ -69,6 +69,19 @@ python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 
 기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패하며, 로그 검수는 다른 검수 모델로 넘기지 않고 검토 필요로 남깁니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
 
+#### 모델 적재 메모리 측정
+
+`gpu_queue.memory`에는 요청 하나의 시스템 메모리 기록이 붙습니다. Ollama는 적재가 끝난 모델만 `/api/ps`에 보여 주므로, `/api/ps`를 지켜보는 방식으로는 적재 중 메모리 변화를 잡지 못합니다. 그래서 요청을 보내는 프로세스가 Windows 카운터(`GlobalMemoryStatusEx`, 페이지 파일은 `NtQuerySystemInformation`)를 요청 전, 요청 중 0.5초마다, 요청 후에 읽습니다. 측정만 하며 요청을 보류하거나 거부하지 않고, 모델도 내리지 않습니다. 읽기가 실패하면 `status: "failed"`와 `stage`(`before`·`during`·`after`), `error`를 남기고 요청은 그대로 진행합니다. Windows가 아니면 `status: "skipped"`, `reason: "not_windows"`입니다. Ollama에는 요청을 따로 보내지 않습니다. 응답 뒤에는 진행 중인 읽기 하나(최대 1.5초)와 마지막 읽기 한 번만 기다립니다. 모델 요청을 보낸 뒤 워커가 실패 사유를 돌려준 요청(HTTP 오류, 연결 실패 등)도 `gpu_queue`와 그 `memory`를 결과에 남깁니다. 호출자의 제한 시간이 지나 워커가 끝나면 기록은 없습니다. 이 기록은 결과에만 있고 `events.jsonl`에는 없습니다. [측정 코드](../local_ai_harness/providers/memory_watch.py)
+
+| 묶음 | 값(바이트) |
+|---|---|
+| `before` | `avail_phys` 남은 물리 RAM, `avail_commit` 커밋 한도까지 남은 양(`ullAvailPageFile`), `commit_limit`, `pagefile_used` 페이지 파일 사용량, `pagefile_size` 페이지 파일 할당 크기(시스템 관리 페이지 파일은 메모리가 모자라면 커집니다) |
+| `estimate` | `need_bytes` = 모델 파일 크기(`/api/tags`의 `size`) + `kv_bytes`, `shortfall_bytes` = `need_bytes` − 요청 전 `avail_phys`(음수면 0) |
+| `during` | 요청이 도는 동안 0.5초마다 읽은 값의 `min_avail_phys`, `min_avail_commit`, `max_pagefile_used`, `max_pagefile_size`, `samples`(0.5초보다 짧은 요청은 0이고 값은 `null`) |
+| `after` | 요청 후 `avail_phys`·`avail_commit`·`pagefile_used`·`pagefile_size`, `used_phys` = 요청 전 `avail_phys` − 요청 중 최저값, `need_minus_used` = `need_bytes` − `used_phys` |
+
+예상 필요량은 모델 전체를 호스트 메모리에 올린다고 보는 상한입니다. VRAM에 얼마를 둘지는 Ollama가 적재하면서 정하기 때문입니다. KV 캐시는 층마다 2바이트 × KV 헤드 수 × (키 길이 + 값 길이)를 토큰 수만큼 셉니다. 슬라이딩 창 층은 창 크기(1,024토큰)까지만 셉니다. 값은 `/api/show`의 `model_info`에서 가져와 `KV_LAYOUT`에 적어 둔 `gemma4:26b-a4b-it-qat`·`gemma4:12b`만 셉니다. 다른 모델(하이브리드 qwen35, KV 공유 층이 있는 `gemma4:latest`)은 `kv_bytes: null`로 남기고 모델 파일 크기만 씁니다. 26b는 num_ctx 8192에서 378 MB, 16384에서 546 MB로 추정되고, Ollama 로그는 460 MB와 620 MB였습니다. 계산 버퍼만큼 약 80 MB 낮게 나옵니다.
+
 ### Laya
 
 워커 라우팅이나 로그 검수 어댑터를 쓸 때만 [Laya 0.5.3](https://pypi.org/project/laya/0.5.3/)과 영어 체크포인트를 준비하세요. 첫 다운로드 이후 하네스에서 오프라인 CPU로 사용합니다. 저장소를 여러 개 쓰면 `laya/`와 `laya-cache/`를 담은 공유 경로를 `HARNESS_LAYA_ROOT`로 지정할 수 있습니다. [라우팅과 검수 동작](usage.md#선택-기능)

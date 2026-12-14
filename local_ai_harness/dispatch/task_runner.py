@@ -6,7 +6,7 @@ from time import monotonic
 
 from local_ai_harness.log_analysis import read_local
 from local_ai_harness.paths import module_command
-from local_ai_harness.providers import context as context_size, gpu_queue
+from local_ai_harness.providers import context as context_size, gpu_queue, memory_watch
 from local_ai_harness.providers.observation import ollama_observation, review_observation
 from local_ai_harness.providers.transports import HTTP_LIMIT, InputError, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.tasks import codegen, document_task, translate_task
@@ -136,7 +136,7 @@ def _generate_once(port, model, mode, body, predict, context, *, metrics, role, 
         wait_seconds, env = gpu_queue.worker_wait(model, wait)
         exit_reason, data = run_bounded(
             module_command("local_ai_harness.providers.transports", str(port), model, mode, role),
-            payload, timeout + wait_seconds, HTTP_LIMIT * 3 + 512, env=env,
+            payload, timeout + wait_seconds, HTTP_LIMIT * 3 + 512 + memory_watch.RECORD_LIMIT, env=env,
         )
     except UpstreamFailure as error:
         exit_reason, data = str(error), b""

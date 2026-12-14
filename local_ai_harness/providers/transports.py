@@ -290,6 +290,7 @@ def ollama_worker():
     model = sys.argv[2]
     mode = sys.argv[3] if len(sys.argv) > 3 else None
     limit = TASK_PAYLOAD_LIMIT if mode else 4096
+    queue = None  # the slot's record, once this process holds it
     payload = sys.stdin.buffer.read(limit + 1)
     if len(payload) > limit:
         print('{"failure":"input_limit"}')
@@ -315,16 +316,21 @@ def ollama_worker():
         endpoint = {"chat": "/api/chat", "embed": "/api/embed"}.get(mode, "/api/generate")
         limit = EMBED_LIMIT if mode == "embed" else HTTP_LIMIT
         context_ids = endpoint == "/api/generate"
+        num_ctx = options.get("num_ctx") if isinstance(options, dict) else None
         if context_ids:
             # /api/generate returns every prompt token ID as `context`, and only raw mode, which drops the
             # prompt template, turns it off. Allow 8 bytes a token of num_ctx for it, then drop it.
-            num_ctx = options.get("num_ctx") if isinstance(options, dict) else None
             limit += 8 * num_ctx if type(num_ctx) is int and num_ctx > 0 else 0
+        from local_ai_harness.providers import memory_watch
+        model_bytes = next((tag.get("size") for tag in tags["models"]
+                            if isinstance(tag, dict) and tag.get("name") == model), None)
         # This process sends the request, so it holds the GPU slot for as long as the request can run.
         with gpu_queue.slot(model, port, role=role) as queue:
             with gateway.call(model, role, policy="fixed_local"):
                 print("generate", flush=True)
-                generation = local_json("POST", port, endpoint, payload, limit=limit)
+                # Ollama lists a loading model in /api/ps only after the load, so read the system counters.
+                with memory_watch.watch(model, num_ctx=num_ctx, model_bytes=model_bytes) as queue["memory"]:
+                    generation = local_json("POST", port, endpoint, payload, limit=limit)
                 if context_ids:
                     generation.pop("context", None)
                     # Measured as Ollama sends it: compact, non-ASCII unescaped.
@@ -339,13 +345,20 @@ def ollama_worker():
             observation = review_observation({"model": model, "model_source": "requested"})
             observation["errors"].append(error.provider_error)
             reply["provider_observation"] = observation
-        print(json.dumps(reply))
+        _fail(reply, queue)
     except TimeoutError:
-        print('{"failure":"timeout"}')
+        _fail({"failure": "timeout"}, queue)
     except (OSError, HTTPException):
-        print('{"failure":"connection_failure"}')
+        _fail({"failure": "connection_failure"}, queue)
     except (ValueError, RecursionError):
-        print('{"failure":"invalid_output"}')
+        _fail({"failure": "invalid_output"}, queue)
+
+
+def _fail(reply, queue):
+    # A call that failed after taking the slot still reports the slot and the memory it saw.
+    if queue is not None and "gpu_queue" not in reply:
+        reply["gpu_queue"] = queue
+    print(json.dumps(reply))
 
 
 if __name__ == "__main__":

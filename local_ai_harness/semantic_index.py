@@ -17,7 +17,7 @@ import tempfile
 from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
-from local_ai_harness.providers import context, gpu_queue
+from local_ai_harness.providers import context, gpu_queue, memory_watch
 from local_ai_harness.providers.transports import EMBED_LIMIT, UpstreamFailure, run_bounded, strict_json
 from local_ai_harness.results import RunResult
 from local_ai_harness.tool_gate import _inside
@@ -149,7 +149,7 @@ def _embed_once(texts, port, timeout, size):
     try:
         exit_reason, data = run_bounded(
             module_command("local_ai_harness.providers.transports", str(port), MODEL, "embed", "index text"),
-            json.dumps(body, ensure_ascii=False).encode(), timeout + wait_seconds, EMBED_LIMIT + 4096, env=env)
+            json.dumps(body, ensure_ascii=False).encode(), timeout + wait_seconds, EMBED_LIMIT + 4096 + memory_watch.RECORD_LIMIT, env=env)
     except UpstreamFailure as error:
         return None, str(error)
     if exit_reason != "0":
