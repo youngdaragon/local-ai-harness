@@ -313,12 +313,23 @@ def ollama_worker():
             raise UpstreamFailure("placement_mismatch")
         role = sys.argv[4] if len(sys.argv) > 4 else "verify log outcome"
         endpoint = {"chat": "/api/chat", "embed": "/api/embed"}.get(mode, "/api/generate")
+        limit = EMBED_LIMIT if mode == "embed" else HTTP_LIMIT
+        context_ids = endpoint == "/api/generate"
+        if context_ids:
+            # /api/generate returns every prompt token ID as `context`, and only raw mode, which drops the
+            # prompt template, turns it off. Allow 8 bytes a token of num_ctx for it, then drop it.
+            num_ctx = options.get("num_ctx") if isinstance(options, dict) else None
+            limit += 8 * num_ctx if type(num_ctx) is int and num_ctx > 0 else 0
         # This process sends the request, so it holds the GPU slot for as long as the request can run.
         with gpu_queue.slot(model, port, role=role) as queue:
             with gateway.call(model, role, policy="fixed_local"):
                 print("generate", flush=True)
-                generation = local_json("POST", port, endpoint, payload,
-                                        limit=EMBED_LIMIT if mode == "embed" else HTTP_LIMIT)
+                generation = local_json("POST", port, endpoint, payload, limit=limit)
+                if context_ids:
+                    generation.pop("context", None)
+                    # Measured as Ollama sends it: compact, non-ASCII unescaped.
+                    if len(json.dumps(generation, ensure_ascii=False, separators=(",", ":")).encode()) > HTTP_LIMIT:
+                        raise UpstreamFailure("output_limit")
         print(json.dumps({"generation": generation, "gpu_queue": queue}))
     except UpstreamFailure as error:
         reply = {"failure": str(error)}
