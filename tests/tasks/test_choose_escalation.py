@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from local_ai_harness.dispatch.task_runner import generate
 from local_ai_harness.providers import context
+from local_ai_harness.providers.transports import HTTP_LIMIT
 from local_ai_harness.tasks import workloads
 from local_ai_harness.tasks.workloads import Hold, MinutesRequest
 from tests.support.fake_ollama import FakeOllama
@@ -78,6 +79,27 @@ class LongSource(unittest.TestCase):
         with self.assertRaisesRegex(Hold, "^context_limit$"):
             workloads.choose("corrected order", source, ["A-7", "B-9"], {})
         self.assertEqual(self.sizes(), [])
+
+    def test_an_answer_carrying_the_long_prompts_token_ids_is_read(self):
+        # Ollama 0.40.22 appends every prompt token ID as `context`, about 5 bytes each:
+        # a 30,878-character source came back past HTTP_LIMIT and held with output_limit.
+        source = "filler line\n" * 2000 + "Order A-7 was corrected to B-9."
+        reply = self.reply
+
+        def with_context(path, body):
+            answer = reply(path, body)
+            if path == "/api/generate":
+                answer["context"] = [262143] * len(body["prompt"])
+            return answer
+        self.ollama.reply = with_context
+        choice = workloads.choose("corrected order", source, ["A-7", "B-9"], {})
+        self.assertEqual(choice[0], "B-9")
+        self.assertEqual(self.sizes(), [32768])
+
+    def test_the_rest_of_an_answer_stays_within_the_http_limit(self):
+        self.answer = {"choice": "B-9", "evidence": "Order A-7 was corrected to B-9." + " " * HTTP_LIMIT}
+        with self.assertRaisesRegex(Hold, "^output_limit$"):
+            workloads.choose("corrected order", "Order A-7 was corrected to B-9.", ["A-7", "B-9"], {})
 
     def test_a_long_transcript_is_extracted_at_a_larger_context(self):
         decision = "Ship the 3.2 release on Friday"
