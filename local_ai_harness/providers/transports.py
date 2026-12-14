@@ -329,7 +329,7 @@ def ollama_worker():
             with gateway.call(model, role, policy="fixed_local"):
                 print("generate", flush=True)
                 # Ollama lists a loading model in /api/ps only after the load, so read the system counters.
-                with memory_watch.watch(model, port, num_ctx=num_ctx, model_bytes=model_bytes) as queue["memory"]:
+                with memory_watch.watch(model, num_ctx=num_ctx, model_bytes=model_bytes) as queue["memory"]:
                     generation = local_json("POST", port, endpoint, payload, limit=limit)
                 if context_ids:
                     generation.pop("context", None)

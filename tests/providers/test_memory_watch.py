@@ -40,6 +40,9 @@ class MeasuredCalls(QueueFixture):
         interval = patch.object(memory_watch, "INTERVAL", 0.02)
         interval.start()
         self.addCleanup(interval.stop)
+        windows = patch.object(memory_watch, "WINDOWS", True)  # the counters are faked, so any OS can run these
+        windows.start()
+        self.addCleanup(windows.stop)
         self.ollama.tags = [{"name": MODEL, "digest": gpu_queue_digest(MODEL), "size": 10 * GB}]
 
     def loading(self, path, body):
@@ -91,8 +94,9 @@ class MeasuredCalls(QueueFixture):
     def test_after_the_call_the_used_ram_is_compared_with_the_estimate(self):
         self.ollama.reply = self.loading
         after = self.run_worker()["gpu_queue"]["memory"]["after"]
-        self.assertEqual((after["ollama_size"], after["ollama_vram"], after["ollama_ram"]),
-                         (11 * GB, 4 * GB, 7 * GB))
+        # Only the counters: an /api/ps query here would hold the slot and the caller's time after the reply.
+        self.assertEqual(after.keys(), {"avail_phys", "avail_commit", "pagefile_used", "pagefile_size", "used_phys",
+                                        "need_minus_used"})
         self.assertEqual(after["used_phys"], PLENTY["avail_phys"] - SHORT["avail_phys"])
         self.assertEqual(after["need_minus_used"], 10 * GB + KV_1000 - after["used_phys"])
         self.assertEqual(after["avail_phys"], PLENTY["avail_phys"])
@@ -106,6 +110,88 @@ class MeasuredCalls(QueueFixture):
             reply = self.run_worker()
         self.assertEqual(reply["generation"]["response"], "hello")
         self.assertEqual(reply["gpu_queue"]["memory"]["status"], "failed")
+
+    def test_readings_outside_the_request_are_not_counted_as_during_it(self):
+        def plenty_while_running(path, body):
+            self.memory.now = PLENTY
+            sleep(0.3)
+            self.memory.now = SHORT  # before the request and after it, memory is short
+            return {"model": body["model"], "done": True, "done_reason": "stop", "response": "hello"}
+
+        self.ollama.reply = plenty_while_running
+        self.memory.now = SHORT
+        with patch.object(memory_watch, "INTERVAL", 0.1):
+            memory = self.run_worker()["gpu_queue"]["memory"]
+        self.assertEqual(memory["before"], SHORT)
+        self.assertEqual(memory["during"]["min_avail_phys"], PLENTY["avail_phys"])
+
+    def test_a_request_shorter_than_one_interval_has_no_reading_during_it(self):
+        self.ollama.reply = lambda path, body: {"model": body["model"], "done": True, "done_reason": "stop",
+                                                "response": "hello"}
+        with patch.object(memory_watch, "INTERVAL", 30):
+            memory = self.run_worker()["gpu_queue"]["memory"]
+        self.assertEqual(memory["during"], {"samples": 0, "min_avail_phys": None, "min_avail_commit": None,
+                                            "max_pagefile_used": None, "max_pagefile_size": None})
+        self.assertIsNone(memory["after"]["used_phys"])
+        self.assertIsNone(memory["after"]["need_minus_used"])
+
+    def test_a_reading_that_fails_during_the_call_is_reported_as_such(self):
+        readings = iter([PLENTY])
+
+        def failing():
+            value = next(readings, None)
+            if value is None:
+                raise ValueError("bad counter")
+            return dict(value)
+
+        self.ollama.reply = self.loading
+        with patch.object(memory_watch, "read", failing):
+            reply = self.run_worker()
+        self.assertEqual(reply["generation"]["response"], "hello")
+        self.assertEqual(reply["gpu_queue"]["memory"], {"status": "failed", "stage": "during", "error": "ValueError"})
+
+    def test_a_sampler_that_cannot_start_or_stop_leaves_the_call_unchanged(self):
+        class Broken:
+            def __init__(self, *_, **__):
+                pass
+
+            def start(self):
+                raise RuntimeError("no thread")
+
+        class Unjoinable(Broken):
+            def start(self):
+                pass
+
+            def join(self, *_):
+                raise OSError("no join")
+
+        for thread in (Broken, Unjoinable):
+            with self.subTest(thread=thread.__name__):
+                self.ollama.reply = self.loading
+                self.ollama.loaded = []
+                with patch.object(memory_watch, "Thread", thread):
+                    reply = self.run_worker()
+                self.assertEqual(reply["generation"]["response"], "hello")
+                self.assertEqual(reply["gpu_queue"]["memory"]["status"], "failed")
+
+    def test_a_model_size_that_is_not_a_byte_count_is_left_out(self):
+        self.ollama.reply = self.loading
+        self.ollama.tags[0]["size"] = 1.5e300
+        estimate = self.run_worker()["gpu_queue"]["memory"]["estimate"]
+        self.assertIsNone(estimate["model_bytes"])
+        self.assertIsNone(estimate["need_bytes"])
+
+    def test_the_record_fits_in_the_room_consumers_allow_for_it(self):
+        big = 2 ** 64 - 1
+        reading = {key: big for key in PLENTY}
+        record = {"status": "measured", "interval_s": 0.5, "before": reading,
+                  "estimate": {key: big for key in ("model_bytes", "num_ctx", "kv_bytes", "need_bytes",
+                                                    "shortfall_bytes")},
+                  "during": {key: big for key in ("samples", "min_avail_phys", "min_avail_commit",
+                                                  "max_pagefile_used", "max_pagefile_size")},
+                  "after": {key: -big for key in ("avail_phys", "avail_commit", "pagefile_used", "pagefile_size",
+                                                  "used_phys", "need_minus_used")}}
+        self.assertLess(len(json.dumps({"memory": record})), memory_watch.RECORD_LIMIT)
 
     def test_without_windows_the_measurement_is_skipped_and_says_so(self):
         self.ollama.reply = self.loading
@@ -124,6 +210,20 @@ class MeasuredCalls(QueueFixture):
         reply = self.run_worker()
         self.assertEqual(reply["failure"], "http_500")
         self.assertEqual(reply["gpu_queue"]["memory"]["during"]["min_avail_phys"], SHORT["avail_phys"])
+
+
+class ReplyRoom(QueueFixture):
+    def test_a_log_check_reply_that_fit_before_the_record_still_fits(self):
+        from local_ai_harness.log_analysis import ask_ollama
+        from local_ai_harness.providers.transports import HTTP_LIMIT
+        self.ollama.tags = [{"name": "gemma3:1b", "digest": gpu_queue_digest("gemma3:1b"), "size": 806 * 2 ** 20}]
+        answer = {"model": "gemma3:1b", "done": True, "done_reason": "stop", "prompt_eval_count": 10,
+                  "eval_count": 5, "response": json.dumps({"decision": "OK", "evidence_lines": [3]})}
+        # Pad the Ollama reply to just under the limit the worker allows it.
+        room = HTTP_LIMIT - len(json.dumps({**answer, "pad": ""}, separators=(",", ":"))) - 200
+        self.ollama.reply = lambda path, body: {**answer, "pad": "x" * room}
+        metrics, verified = ask_ollama("gemma3:1b", self.ollama.port, 30, {"records": [[3, "OK"]]}, "OK", [3])
+        self.assertTrue(verified, metrics)
 
 
 class KvEstimate(unittest.TestCase):

@@ -10,7 +10,7 @@ from time import monotonic
 
 from local_ai_harness.paths import ROOT, module_command
 from local_ai_harness.providers.observation import ollama_observation, review_observation
-from local_ai_harness.providers import context, gpu_queue
+from local_ai_harness.providers import context, gpu_queue, memory_watch
 from local_ai_harness.providers.transports import (
     HTTP_LIMIT, MODELS, InputError, UpstreamFailure, adapter_env, run_bounded, strict_json,
 )
@@ -189,7 +189,7 @@ def _ask_ollama_once(model, port, timeout, prompt, size, decision, lines):
         wait_seconds, env = gpu_queue.worker_wait(model)
         exit_reason, data = run_bounded(
             module_command("local_ai_harness.providers.transports", str(port), model), payload,
-            timeout + wait_seconds, HTTP_LIMIT, env=env,
+            timeout + wait_seconds, HTTP_LIMIT + memory_watch.RECORD_LIMIT, env=env,
         )
     except UpstreamFailure as error:
         exit_reason, data = str(error), b""

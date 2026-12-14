@@ -2,7 +2,8 @@
 
 Ollama lists a model in /api/ps only once it has loaded, so watching /api/ps misses the load itself.
 This module reads the system counters instead, before the call, every INTERVAL seconds while it runs,
-and after it, and returns one record per call:
+and after it, and returns one record per call. It sends Ollama no request of its own, so it adds no wait to
+the call or to the time the GPU slot is held.
 
 - before: free physical RAM (`avail_phys`), commit room left before the commit limit (`avail_commit`,
   GlobalMemoryStatusEx ullAvailPageFile), and the page file in use and allocated (`pagefile_used`,
@@ -10,9 +11,10 @@ and after it, and returns one record per call:
 - estimate: `need_bytes` = model file size (/api/tags `size`) + KV cache for num_ctx; `shortfall_bytes` =
   need - free RAM before, at least 0. The need counts the whole model as host memory, an upper bound,
   because Ollama decides how much goes to VRAM only while it loads.
-- during: the lowest free RAM and commit room and the largest page file use and size seen while the call ran.
-- after: the RAM the call took (`used_phys` = free RAM before - lowest free RAM during), Ollama's own
-  split from /api/ps (`ollama_ram` = size - size_vram), and `need_minus_used`.
+- during: the lowest free RAM and commit room and the largest page file use and size, from readings taken
+  every INTERVAL seconds while the request runs (none for a request shorter than INTERVAL).
+- after: the RAM the call took (`used_phys` = free RAM before - lowest free RAM during) and
+  `need_minus_used` = need - used_phys.
 
 The KV cache (KV_LAYOUT) counts 2 bytes (f16) for each key and value number of each KV head of each layer for
 every token of num_ctx, and only `sliding_window` tokens on a sliding-window layer. For gemma4:26b-a4b-it-qat this
@@ -27,11 +29,10 @@ import ctypes
 import os
 from threading import Event, Thread
 
-from local_ai_harness.providers.transports import local_json
-
 WINDOWS = os.name == "nt"
 INTERVAL = 0.5
-PS_SECONDS = 3
+# Room a consumer of the worker's reply allows for the record on top of the Ollama reply.
+RECORD_LIMIT = 2048
 # Model -> (bytes a token on full-attention layers, bytes a token on sliding-window layers, window tokens),
 # from /api/show model_info: per layer, 2 bytes x KV heads x (key + value length). gemma4:26b has 5 full
 # layers of 2 heads x (512 + 512) and 25 sliding layers of 8 heads x (256 + 256) with a 1,024-token window;
@@ -116,83 +117,70 @@ def kv_bytes(model, num_ctx):
     return full * num_ctx + sliding * min(num_ctx, window)
 
 
-def _loaded(model, port):
-    try:
-        loaded = local_json("GET", port, "/api/ps", timeout=PS_SECONDS).get("models") or ()
-    except Exception:  # Ollama's own split is then unknown
-        loaded = ()
-    for entry in loaded:
-        if isinstance(entry, dict) and entry.get("name") == model:
-            size, vram = entry.get("size"), entry.get("size_vram")
-            if type(size) is int and type(vram) is int:
-                return {"ollama_size": size, "ollama_vram": vram, "ollama_ram": size - vram}
-    return {"ollama_size": None, "ollama_vram": None, "ollama_ram": None}
-
-
 @contextmanager
-def watch(model, port, *, num_ctx=None, model_bytes=None):
+def watch(model, *, num_ctx=None, model_bytes=None):
     """Yield a dict that holds the memory record of the call run inside the block once it ends."""
     record = {}
     if not WINDOWS:
         record.update(status="skipped", reason="not_windows")
         yield record
         return
-    stop, during, stage = Event(), {}, ["before"]
+    stop, during, stage = Event(), {"samples": 0}, ["before"]
+    keys = (("min_avail_phys", "avail_phys", min), ("min_avail_commit", "avail_commit", min),
+            ("max_pagefile_used", "pagefile_used", max), ("max_pagefile_size", "pagefile_size", max))
 
-    def fail(error):
+    def fail(error, at):
         record.clear()
-        record.update(status="failed", stage=stage[0], error=type(error).__name__)
-
-    def sample():
-        reading = read()
-        during["samples"] = during.get("samples", 0) + 1
-        for key, value, pick in (("min_avail_phys", reading["avail_phys"], min),
-                                 ("min_avail_commit", reading["avail_commit"], min),
-                                 ("max_pagefile_used", reading["pagefile_used"], max),
-                                 ("max_pagefile_size", reading["pagefile_size"], max)):
-            during[key] = pick(during.get(key, value), value)
+        record.update(status="failed", stage=at, error=type(error).__name__)
 
     def sampler():
         try:
             while not stop.wait(INTERVAL):
-                sample()
+                reading = read()
+                during["samples"] += 1
+                for key, source, pick in keys:
+                    during[key] = pick(during.get(key, reading[source]), reading[source])
         except Exception as error:  # a reading must never reach the call
-            during["error"] = type(error).__name__
+            during["error"] = error
 
     thread = None
     try:
         before = read()
-        sample()
-        record.update(status="measured", interval_s=INTERVAL, before=before)
-        stage[0] = "estimate"
+        model_bytes = model_bytes if type(model_bytes) is int and model_bytes >= 0 else None
         kv = kv_bytes(model, num_ctx) if type(num_ctx) is int and num_ctx > 0 else None
-        need = model_bytes + (kv or 0) if type(model_bytes) is int else None
-        record["estimate"] = {"model_bytes": model_bytes, "num_ctx": num_ctx, "kv_bytes": kv, "need_bytes": need,
-                              "shortfall_bytes": None if need is None else max(0, need - before["avail_phys"])}
-    except Exception as error:
-        fail(error)
-    if record.get("status") == "measured":
+        need = None if model_bytes is None else model_bytes + (kv or 0)
+        record.update(status="measured", interval_s=INTERVAL, before=before, estimate={
+            "model_bytes": model_bytes, "num_ctx": num_ctx if type(num_ctx) is int else None, "kv_bytes": kv,
+            "need_bytes": need, "shortfall_bytes": None if need is None else max(0, need - before["avail_phys"])})
+        stage[0] = "during"
         thread = Thread(target=sampler, daemon=True)
         thread.start()
+    except Exception as error:
+        fail(error, stage[0])
+        thread = None
     try:
         yield record
     finally:
-        if thread:
-            stop.set()
-            thread.join()
+        if thread is not None:
             try:
-                stage[0] = "after"
+                stop.set()
+                thread.join(INTERVAL + 1)  # a reading that hangs must not hold the reply
+                if thread.is_alive():
+                    raise TimeoutError("reading did not finish")
                 if "error" in during:
-                    raise OSError(during["error"])
-                sample()
-                record["during"] = dict(during)
-                now = read()
-                used = before["avail_phys"] - during["min_avail_phys"]
-                need = record["estimate"]["need_bytes"]
-                record["after"] = {"avail_phys": now["avail_phys"], "avail_commit": now["avail_commit"],
-                                   "pagefile_used": now["pagefile_used"], "pagefile_size": now["pagefile_size"],
-                                   "used_phys": used,
-                                   "need_minus_used": None if need is None else need - used}
-                record["after"].update(_loaded(model, port))
+                    fail(during["error"], "during")
+                else:
+                    stage[0] = "after"
+                    now = read()
+                    for key, _, _ in keys:
+                        during.setdefault(key, None)
+                    record["during"] = dict(during)
+                    lowest = during["min_avail_phys"]
+                    used = None if lowest is None else before["avail_phys"] - lowest
+                    need = record["estimate"]["need_bytes"]
+                    record["after"] = {"avail_phys": now["avail_phys"], "avail_commit": now["avail_commit"],
+                                       "pagefile_used": now["pagefile_used"], "pagefile_size": now["pagefile_size"],
+                                       "used_phys": used,
+                                       "need_minus_used": None if need is None or used is None else need - used}
             except Exception as error:
-                fail(error)
+                fail(error, stage[0])
