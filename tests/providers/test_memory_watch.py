@@ -111,19 +111,35 @@ class MeasuredCalls(QueueFixture):
         self.assertEqual(reply["generation"]["response"], "hello")
         self.assertEqual(reply["gpu_queue"]["memory"]["status"], "failed")
 
-    def test_readings_outside_the_request_are_not_counted_as_during_it(self):
-        def plenty_while_running(path, body):
-            self.memory.now = PLENTY
-            sleep(0.3)
-            self.memory.now = SHORT  # before the request and after it, memory is short
-            return {"model": body["model"], "done": True, "done_reason": "stop", "response": "hello"}
-
-        self.ollama.reply = plenty_while_running
-        self.memory.now = SHORT
-        with patch.object(memory_watch, "INTERVAL", 0.1):
+    def test_the_reading_before_the_request_is_not_counted_as_during_it(self):
+        readings = iter([SHORT])
+        self.ollama.reply = self.loading
+        with patch.object(memory_watch, "read", lambda: dict(next(readings, PLENTY))):
             memory = self.run_worker()["gpu_queue"]["memory"]
         self.assertEqual(memory["before"], SHORT)
         self.assertEqual(memory["during"]["min_avail_phys"], PLENTY["avail_phys"])
+
+    def test_a_reading_that_ends_after_the_request_is_not_counted(self):
+        from threading import Event
+        reading, release = Event(), Event()
+
+        def slow():
+            if not reading.is_set():
+                reading.set()  # the first reading is the one before the request
+                return dict(PLENTY)
+            release.wait(5)
+            return dict(SHORT)
+
+        def quick(path, body):
+            sleep(0.1)  # the sampler is now inside a reading that ends after this reply
+            return {"model": body["model"], "done": True, "done_reason": "stop", "response": "hello"}
+
+        self.ollama.reply = quick
+        with patch.object(memory_watch, "read", slow), patch.object(memory_watch, "INTERVAL", 0.05):
+            from threading import Timer
+            Timer(0.4, release.set).start()
+            memory = self.run_worker()["gpu_queue"]["memory"]
+        self.assertEqual(memory["during"]["samples"], 0)
 
     def test_a_request_shorter_than_one_interval_has_no_reading_during_it(self):
         self.ollama.reply = lambda path, body: {"model": body["model"], "done": True, "done_reason": "stop",
@@ -180,6 +196,9 @@ class MeasuredCalls(QueueFixture):
         estimate = self.run_worker()["gpu_queue"]["memory"]["estimate"]
         self.assertIsNone(estimate["model_bytes"])
         self.assertIsNone(estimate["need_bytes"])
+        self.ollama.tags[0]["size"] = 10 ** 1000  # an integer too long to be a file size
+        self.ollama.loaded = []
+        self.assertIsNone(self.run_worker()["gpu_queue"]["memory"]["estimate"]["model_bytes"])
 
     def test_the_record_fits_in_the_room_consumers_allow_for_it(self):
         big = 2 ** 64 - 1
@@ -212,6 +231,7 @@ class MeasuredCalls(QueueFixture):
         self.assertEqual(reply["gpu_queue"]["memory"]["during"]["min_avail_phys"], SHORT["avail_phys"])
 
 
+@unittest.skipUnless(os.name == "nt", "the worker process measures, and so adds its record, only on Windows")
 class ReplyRoom(QueueFixture):
     def test_a_log_check_reply_that_fit_before_the_record_still_fits(self):
         from local_ai_harness.log_analysis import ask_ollama

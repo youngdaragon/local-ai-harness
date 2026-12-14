@@ -2,8 +2,8 @@
 
 Ollama lists a model in /api/ps only once it has loaded, so watching /api/ps misses the load itself.
 This module reads the system counters instead, before the call, every INTERVAL seconds while it runs,
-and after it, and returns one record per call. It sends Ollama no request of its own, so it adds no wait to
-the call or to the time the GPU slot is held.
+and after it, and returns one record per call. It sends Ollama no request of its own. After the reply it waits
+only for a reading already under way (at most INTERVAL + 1 seconds) and takes one more reading.
 
 - before: free physical RAM (`avail_phys`), commit room left before the commit limit (`avail_commit`,
   GlobalMemoryStatusEx ullAvailPageFile), and the page file in use and allocated (`pagefile_used`,
@@ -33,6 +33,7 @@ WINDOWS = os.name == "nt"
 INTERVAL = 0.5
 # Room a consumer of the worker's reply allows for the record on top of the Ollama reply.
 RECORD_LIMIT = 2048
+MAX_BYTES = 2 ** 53  # a larger /api/tags size is not a file size; it also keeps the record short
 # Model -> (bytes a token on full-attention layers, bytes a token on sliding-window layers, window tokens),
 # from /api/show model_info: per layer, 2 bytes x KV heads x (key + value length). gemma4:26b has 5 full
 # layers of 2 heads x (512 + 512) and 25 sliding layers of 8 heads x (256 + 256) with a 1,024-token window;
@@ -125,7 +126,7 @@ def watch(model, *, num_ctx=None, model_bytes=None):
         record.update(status="skipped", reason="not_windows")
         yield record
         return
-    stop, during, stage = Event(), {"samples": 0}, ["before"]
+    stop, during, stage = None, {"samples": 0}, ["before"]
     keys = (("min_avail_phys", "avail_phys", min), ("min_avail_commit", "avail_commit", min),
             ("max_pagefile_used", "pagefile_used", max), ("max_pagefile_size", "pagefile_size", max))
 
@@ -137,6 +138,8 @@ def watch(model, *, num_ctx=None, model_bytes=None):
         try:
             while not stop.wait(INTERVAL):
                 reading = read()
+                if stop.is_set():  # the request ended while this reading ran
+                    return
                 during["samples"] += 1
                 for key, source, pick in keys:
                     during[key] = pick(during.get(key, reading[source]), reading[source])
@@ -145,8 +148,9 @@ def watch(model, *, num_ctx=None, model_bytes=None):
 
     thread = None
     try:
+        stop = Event()
         before = read()
-        model_bytes = model_bytes if type(model_bytes) is int and model_bytes >= 0 else None
+        model_bytes = model_bytes if type(model_bytes) is int and 0 <= model_bytes < MAX_BYTES else None
         kv = kv_bytes(model, num_ctx) if type(num_ctx) is int and num_ctx > 0 else None
         need = None if model_bytes is None else model_bytes + (kv or 0)
         record.update(status="measured", interval_s=INTERVAL, before=before, estimate={
