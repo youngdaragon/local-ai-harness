@@ -75,6 +75,7 @@ class TranslateTaskTests(unittest.TestCase):
             ("Hello {name}.", "{name}님, 안녕하세요."),
             ('{"text": "Hi"}', '{"text": "안녕"}'),
             ("Use the braces.", "{중괄호}를 쓰세요."),
+            ("‹Wait here.›", '"여기서 기다려."'),
         ):
             with self.subTest(text=text):
                 self.assertEqual(plain_translation(text, output), output)
@@ -82,15 +83,28 @@ class TranslateTaskTests(unittest.TestCase):
     def test_unwraps_a_quoted_text_field(self):
         self.assertEqual(plain_translation("Wait here.", '{"text": "\\"여기서 기다려.\\""}'), "여기서 기다려.")
 
+    def test_unwraps_when_the_source_has_braces_but_is_not_json(self):
+        output = '{"text": "{name}님, 안녕하세요.", "source_language": "English"}'
+        self.assertEqual(plain_translation("{name}, hello.", output), "{name}님, 안녕하세요.")
+        self.assertIsNone(plain_translation("{name}, hello.", '{"translation": "{name}님, 안녕하세요."}'))
+
+    def test_decodes_a_quoted_json_string(self):
+        self.assertEqual(plain_translation("First. Second.", '"첫째.\\n둘째."'), "첫째.\n둘째.")
+        self.assertEqual(plain_translation("She said stop.", '"그녀는 \\"멈춰\\"라고 했다."'),
+                         '그녀는 "멈춰"라고 했다.')
+
     def test_rejects_json_objects_it_cannot_unwrap(self):
         for output in (
             '{"translation": "여기서 기다려."}',
             '{"text": "여기서 기다려.", "notes": "casual"}',
             '{"text": 3}',
+            '{"text": "{\\"translation\\": \\"여기서 기다려.\\"}"}',
+            '{"text": "여기서", "text": "기다려."}',
+            '{"text": ' * 3000 + '"x"' + '}' * 3000,
             '{"text": "  "}',
             '""',
         ):
-            with self.subTest(output=output):
+            with self.subTest(output=output[:80]):
                 self.assertIsNone(plain_translation("Wait here.", output))
 
     def test_model_order_follows_translation_evaluation(self):

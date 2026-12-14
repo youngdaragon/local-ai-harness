@@ -1,6 +1,8 @@
 """Request validation and model instructions for local translation."""
 import json
 
+from local_ai_harness.providers.transports import strict_json
+
 
 CRITERIA = (
     "Preserve meaning, tone, names, quantities, dates, conditions and prohibitions. "
@@ -37,7 +39,23 @@ def instructions(request):
     )
 
 
-SOURCE_QUOTES = "\"'“”‘’„«»「」『』"
+
+SOURCE_QUOTES = "\"'“”‘’‚„‹›«»「」『』"
+
+
+def _json_object(value):
+    """Return the JSON object in `value`, False for an object strict_json refuses, or None."""
+    try:
+        parsed = strict_json(value)
+    except RecursionError:
+        return False
+    except ValueError:
+        try:
+            parsed = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+        return False if isinstance(parsed, dict) else None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def plain_translation(text, output):
@@ -47,18 +65,24 @@ def plain_translation(text, output):
     The prompt sends the request as a JSON object. gemma4:26b-a4b-it-qat sometimes answers in that
     shape, or as the quoted JSON string value alone. Wrappers already in the source are kept.
     """
-    if output.startswith("{") and not text.lstrip().startswith("{"):
+    if output.startswith("{") and _json_object(text) is None:
+        value = _json_object(output)
+        if value is False or (value is not None and (value.keys() - FIELD_LIMITS.keys()
+                                                     or not isinstance(value.get("text"), str))):
+            return None
+        if value is not None:
+            output = value["text"].strip()
+            if _json_object(output) is not None:
+                return None
+    stripped = text.strip()
+    if (len(output) >= 2 and output[0] == output[-1] == '"'
+            and stripped[0] not in SOURCE_QUOTES and stripped[-1] not in SOURCE_QUOTES):
         try:
-            value = json.loads(output)
+            value = strict_json(output)
         except ValueError:
             value = None
-        if isinstance(value, dict):
-            if (value.keys() - FIELD_LIMITS.keys() or not isinstance(value.get("text"), str)
-                    or not value["text"].strip()):
-                return None
-            output = value["text"].strip()
-    stripped = text.strip()
-    if (len(output) >= 2 and output[0] == output[-1] == '"' and '"' not in output[1:-1]
-            and stripped[0] not in SOURCE_QUOTES and stripped[-1] not in SOURCE_QUOTES):
-        output = output[1:-1].strip()
+        if isinstance(value, str):
+            output = value.strip()
+        elif '"' not in output[1:-1]:
+            output = output[1:-1].strip()
     return output or None
