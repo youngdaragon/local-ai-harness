@@ -325,10 +325,11 @@ def ollama_worker():
             with gateway.call(model, role, policy="fixed_local"):
                 print("generate", flush=True)
                 generation = local_json("POST", port, endpoint, payload, limit=limit)
-        if context_ids:
-            generation.pop("context", None)
-            if len(json.dumps(generation, ensure_ascii=False).encode()) > HTTP_LIMIT:
-                raise UpstreamFailure("output_limit")
+                if context_ids:
+                    generation.pop("context", None)
+                    # Measured as Ollama sends it: compact, non-ASCII unescaped.
+                    if len(json.dumps(generation, ensure_ascii=False, separators=(",", ":")).encode()) > HTTP_LIMIT:
+                        raise UpstreamFailure("output_limit")
         print(json.dumps({"generation": generation, "gpu_queue": queue}))
     except UpstreamFailure as error:
         reply = {"failure": str(error)}

@@ -100,6 +100,11 @@ class LongSource(unittest.TestCase):
         self.answer = {"choice": "B-9", "evidence": "Order A-7 was corrected to B-9." + " " * HTTP_LIMIT}
         with self.assertRaisesRegex(Hold, "^output_limit$"):
             workloads.choose("corrected order", "Order A-7 was corrected to B-9.", ["A-7", "B-9"], {})
+        # The gateway trace records it as a failed call, as it did before the read limit grew.
+        events = [json.loads(line)["event"] for trace in self.folder.glob("*.jsonl") if trace.name != "context.jsonl"
+                  for line in trace.read_text(encoding="utf-8").splitlines()]
+        self.assertIn("backend_failure", events)
+        self.assertNotIn("backend_return", events)
 
     def test_a_long_transcript_is_extracted_at_a_larger_context(self):
         decision = "Ship the 3.2 release on Friday"
