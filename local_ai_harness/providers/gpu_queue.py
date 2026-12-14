@@ -138,12 +138,28 @@ def _record(directory, event, **fields):
         raise UpstreamFailure("gpu_queue_unavailable") from error
 
 
-def _gpu_models(model, port, fetch):
-    """Names of other models that hold VRAM now."""
-    try:
-        loaded = fetch("GET", port, "/api/ps", timeout=CATALOG_TIMEOUT).get("models")
-    except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
-        raise UpstreamFailure("gpu_state_unavailable") from error
+def _gpu_models(model, port, fetch, deadline):
+    """Names of other models that hold VRAM now.
+
+    Ollama can leave /api/ps unanswered for seconds while it frees a large model, so a timed-out
+    request is asked again until `deadline`, each repeat given no more time than is left; any other failure
+    stops at once.
+    """
+    timeout = CATALOG_TIMEOUT
+    while True:
+        try:
+            loaded = fetch("GET", port, "/api/ps", timeout=timeout).get("models")
+            break
+        except TimeoutError as error:
+            # Give up at once when the pause before the repeat would use up the deadline.
+            if deadline - monotonic() <= POLL_SECONDS:
+                raise UpstreamFailure("gpu_state_unavailable") from error
+            sleep(POLL_SECONDS)
+            timeout = min(CATALOG_TIMEOUT, deadline - monotonic())
+            if timeout <= 0:  # a late wake-up
+                raise UpstreamFailure("gpu_state_unavailable") from error
+        except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
+            raise UpstreamFailure("gpu_state_unavailable") from error
     # Ollama always reports size_vram; an entry without it leaves VRAM use unknown.
     if not isinstance(loaded, list) or not all(
             isinstance(entry, dict) and isinstance(entry.get("name"), str) and type(entry.get("size_vram")) is int
@@ -158,7 +174,7 @@ def _unload_others(model, port, fetch):
     Every unload request and the confirmation share one UNLOAD_SECONDS deadline.
     """
     deadline = monotonic() + UNLOAD_SECONDS
-    others = _gpu_models(model, port, fetch)
+    others = _gpu_models(model, port, fetch, deadline)
     for name in others:
         remaining = deadline - monotonic()
         if remaining <= 0:
@@ -169,7 +185,7 @@ def _unload_others(model, port, fetch):
         except (HTTPException, OSError, ValueError, UpstreamFailure) as error:
             raise UpstreamFailure("gpu_unload_failed") from error
     # Ollama may finish freeing memory after it answers the unload request.
-    while others and _gpu_models(model, port, fetch):
+    while others and _gpu_models(model, port, fetch, deadline):
         if monotonic() >= deadline:
             raise UpstreamFailure("gpu_unload_failed")
         sleep(POLL_SECONDS)

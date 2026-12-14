@@ -168,6 +168,41 @@ class GpuQueue(QueueFixture):
                 self.fail("ran without knowing what holds VRAM")
         self.assertEqual(str(caught.exception), "gpu_state_unavailable")
 
+    def slow_ps(self, answers):
+        """A fetch whose /api/ps answers in turn: TimeoutError is raised, a list is returned as the loaded models."""
+        asked = []
+
+        def fetch(method, port, path, payload=None, *, timeout):
+            asked.append((path, timeout))
+            if path == "/api/ps":
+                answer = answers.pop(0) if answers else TimeoutError("timed out")
+                if isinstance(answer, Exception):
+                    raise answer
+                return {"models": answer}
+            return {}
+        return fetch, asked
+
+    def test_a_gpu_state_that_times_out_while_a_large_model_unloads_is_asked_again(self):
+        large = {"name": "gemma4:26b-a4b-it-qat", "size_vram": 3_900_000_000}
+        # Ollama 0.40.22 left /api/ps unanswered for over 3 s right after gemma4:26b-a4b-it-qat ran.
+        fetch, asked = self.slow_ps([TimeoutError("timed out"), [large], TimeoutError("timed out"), []])
+        with gpu_queue.slot("gemma4:12b", 11434, role="test", fetch=fetch) as info:
+            self.assertEqual(info["unloaded"], ["gemma4:26b-a4b-it-qat"])
+        self.assertEqual([path for path, _ in asked],
+                         ["/api/ps", "/api/ps", "/api/generate", "/api/ps", "/api/ps"])
+
+    def test_a_gpu_state_that_keeps_timing_out_stops_the_call_at_the_unload_deadline(self):
+        fetch, asked = self.slow_ps([])
+        with patch.object(gpu_queue, "UNLOAD_SECONDS", 0.3):
+            with self.assertRaises(gpu_queue.UpstreamFailure) as caught:
+                with gpu_queue.slot("gemma4:12b", 11434, role="test", fetch=fetch):
+                    self.fail("ran without knowing what holds VRAM")
+        self.assertEqual(str(caught.exception), "gpu_state_unavailable")
+        self.assertGreater(len(asked), 1)
+        # A repeat may not wait past the deadline that bounds the whole unload.
+        self.assertTrue(all(0 < timeout <= 0.3 for _, timeout in asked[1:]))
+        self.assertFalse(gpu_queue.status()["locked"])
+
     def test_a_cpu_model_does_not_wait_for_the_gpu(self):
         self.hold()
         with gpu_queue.slot("gemma3:1b", self.ollama.port, role="test", wait=0.1) as info:

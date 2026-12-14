@@ -50,7 +50,7 @@ python harness.py minutes --audio examples/sora-art-market/meeting.wav --languag
 |---|---|
 | 중첩 JSONL 검수 `run` | `qwen3.5:4b` 기본, `gemma3:1b`는 `run --model`로 선택 |
 | 모델을 쓰는 로그 `dispatch` | 로컬 워커 후보 `qwen3.5:4b`, `gemma3:1b` |
-| 규칙만으로 판단이 남는 정형 업무·회의록 추출 | `qwen3.5:4b`. 정형 업무의 모델 판단에는 지시문 검사용 `gemma4:12b`도 필요하며, 없으면 그 답은 보류됩니다. 전사만 할 때는 whisper.cpp를 사용합니다. |
+| 규칙만으로 판단이 남는 정형 업무·회의록 추출 | `qwen3.5:4b`. 정형 업무의 모델 판단에는 지시문 검사용 `gemma4:12b`도 필요하며, 없으면 그 답은 보류됩니다. 전사만 할 때는 whisper.cpp를 사용합니다. 회의록을 뺀 정형 업무는 `--model gemma4:26b-a4b-it-qat`로 26b를 고를 수 있습니다. 밤샘·한가할 때용이며 고정 RAM이 약 10GB 필요하므로 다른 큰 프로그램을 끄고 쓰세요. |
 | 번역·문서 생성과 검수 | `gemma4:latest`, `gemma4:26b-a4b-it-qat` |
 | 이미지 질의와 검수 | `bonsai-2:27b`, `gemma4:12b` |
 | Python 코드 생성과 검수 | `ornith-1.5:9b`, `gemma4:26b-a4b-it-qat` |
@@ -65,7 +65,7 @@ python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 
 #### GPU 대기열
 
-하네스의 Ollama 호출은 프로세스가 달라도 GPU 모델을 한 번에 하나만 올립니다. 요청을 보내는 프로세스가 사용자별 상태 폴더(Windows `%LOCALAPPDATA%\local-ai-harness\gpu`, `HARNESS_GPU_QUEUE`로 바꿀 때는 절대 경로)의 파일 잠금을 요청이 끝날 때까지 잡습니다. VRAM에 다른 모델이 있으면 내리고 `/api/ps`에서 내려간 것을 확인한 뒤 `keep_alive` 2분으로 요청합니다. 확인하지 못하면 `gpu_unload_failed` 또는 `gpu_state_unavailable`로 멈춥니다. 작은 모델(`gemma3:1b`, `qwen3-embedding:0.6b`)은 `num_gpu=0`으로 CPU에서 돌려 대기열을 거치지 않습니다. 배치는 [`gpu_queue.PLACEMENT`](../local_ai_harness/providers/gpu_queue.py) 한 곳에서 정합니다.
+하네스의 Ollama 호출은 프로세스가 달라도 GPU 모델을 한 번에 하나만 올립니다. 요청을 보내는 프로세스가 사용자별 상태 폴더(Windows `%LOCALAPPDATA%\local-ai-harness\gpu`, `HARNESS_GPU_QUEUE`로 바꿀 때는 절대 경로)의 파일 잠금을 요청이 끝날 때까지 잡습니다. VRAM에 다른 모델이 있으면 내리고 `/api/ps`에서 내려간 것을 확인한 뒤 `keep_alive` 2분으로 요청합니다. `/api/ps`가 시간 안에 답하지 않으면(큰 모델을 내리는 중일 때) 내림 기한 30초 안에서 다시 묻습니다. 확인하지 못하면 `gpu_unload_failed` 또는 `gpu_state_unavailable`로 멈춥니다. 작은 모델(`gemma3:1b`, `qwen3-embedding:0.6b`)은 `num_gpu=0`으로 CPU에서 돌려 대기열을 거치지 않습니다. 배치는 [`gpu_queue.PLACEMENT`](../local_ai_harness/providers/gpu_queue.py) 한 곳에서 정합니다.
 
 기다린 시간과 상태는 결과의 `gpu_queue`(`device`, `wait_ms`, `unloaded`)와 상태 폴더의 `events.jsonl`에 남습니다. 대기 제한(`HARNESS_GPU_WAIT_SECONDS`, 기본 300초)을 넘기면 모델을 부르지 않고 `gpu_queue_timeout`으로 실패하며, 로그 검수는 다른 검수 모델로 넘기지 않고 검토 필요로 남깁니다. 지금 누가 GPU를 쓰고 누가 기다리는지는 `python -c "from local_ai_harness.providers.gpu_queue import status; print(status())"`로 봅니다. 스킬의 `run-with-gpu.ps1` 작업 단위 대기에도 제한(`HARNESS_GPU_TASK_WAIT_SECONDS`, 기본 1800초)이 있습니다. 하네스 밖에서 같은 Ollama를 쓰는 프로그램은 이 대기열을 거치지 않습니다.
 
