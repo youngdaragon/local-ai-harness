@@ -230,6 +230,10 @@ def work(request, criteria, revision, model, port, *, codegen_metrics=None, warn
         content = content.strip()
         if task == "document" and not document_task.numbers_preserved(request, content):
             content, failure = None, "document_number_mismatch"
+        if task == "translate":
+            content = translate_task.plain_translation(request["text"], content)
+            if content is None:
+                failure = "translation_not_plain_text"
     artifact = {"result": content, "needs_review": failure is not None}
     if task == "codegen":
         artifact["validation"] = {"syntax": "passed" if content else "failed" if failure == "invalid_python"

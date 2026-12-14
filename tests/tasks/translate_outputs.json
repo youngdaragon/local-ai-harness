@@ -1,0 +1,323 @@
+{
+ "source": "2026-12-14 translation model comparison, harness translate prompt, temperature 0, seed 42",
+ "gemma4:26b-a4b-it-qat wrapped": [
+  {
+   "id": "en-01",
+   "text": "Can you grab my keys off the kitchen counter on your way out?",
+   "output": "{\"text\": \"나가는 길에 주방 카운터 위에 있는 내 열쇠 좀 가져다줄 수 있어?\", \"source_language\": \"English\", \"target_language\": \"Korean\"}",
+   "expected": "나가는 길에 주방 카운터 위에 있는 내 열쇠 좀 가져다줄 수 있어?"
+  },
+  {
+   "id": "en-02",
+   "text": "The supplier has confirmed the revised delivery window. Please update the procurement schedule and flag any orders that may be affected. We will review the changes at Friday's operations meeting.",
+   "output": "{\"text\": \"공급업체에서 수정된 납기 기간을 확정했습니다. 조달 일정을 업데이트하고 영향을 받을 수 있는 주문 건에 대해 플래그를 표시해 주십시오. 변경 사항은 금요일 운영 회의에서 검토할 예정입니다.\", \"source_language\": \"English\", \"target_language\": \"Korean\"}",
+   "expected": "공급업체에서 수정된 납기 기간을 확정했습니다. 조달 일정을 업데이트하고 영향을 받을 수 있는 주문 건에 대해 플래그를 표시해 주십시오. 변경 사항은 금요일 운영 회의에서 검토할 예정입니다."
+  },
+  {
+   "id": "en-04",
+   "text": "We haven't signed anything yet, so don't count your chickens before they hatch.",
+   "output": "\"우리는 아직 아무것도 서명하지 않았으니, 김칫국부터 마시지 마세요.\"",
+   "expected": "우리는 아직 아무것도 서명하지 않았으니, 김칫국부터 마시지 마세요."
+  },
+  {
+   "id": "en-05",
+   "text": "The worker logged `QUEUE_FULL` and dropped the current job. Set `queue.capacity=256` in `/etc/relay.conf` and restart the worker.",
+   "output": "{\"text\": \"작업자가 `QUEUE_FULL`을 기록하고 현재 작업을 중단했습니다. `/etc/relay.conf` 파일에서 `queue.capacity=256`으로 설정한 후 작업자를 재시작하십시오.\", \"source_language\": \"English\", \"target_language\": \"Korean\"}",
+   "expected": "작업자가 `QUEUE_FULL`을 기록하고 현재 작업을 중단했습니다. `/etc/relay.conf` 파일에서 `queue.capacity=256`으로 설정한 후 작업자를 재시작하십시오."
+  },
+  {
+   "id": "en-07",
+   "text": "I can cover your shift this once, but don't make a habit of asking me at the last minute.",
+   "output": "\"이번 한 번은 대신 근무해 줄 수 있지만, 마지막 순간에 나한테 부탁하는 걸 습관처럼 하지는 마.\"",
+   "expected": "이번 한 번은 대신 근무해 줄 수 있지만, 마지막 순간에 나한테 부탁하는 걸 습관처럼 하지는 마."
+  },
+  {
+   "id": "en-08",
+   "text": "Don't send the invoice unless both managers have approved it, even if the client asks for a copy.",
+   "output": "\"고객이 사본을 요청하더라도, 두 매니저가 모두 승인하기 전까지는 송장을 보내지 마십시오.\"",
+   "expected": "고객이 사본을 요청하더라도, 두 매니저가 모두 승인하기 전까지는 송장을 보내지 마십시오."
+  },
+  {
+   "id": "ja-01",
+   "text": "帰りに牛乳買ってきてくれる？ 冷蔵庫にもうほとんど残ってないんだ。",
+   "output": "\"오는 길에 우유 좀 사다 줄래? 냉장고에 이제 거의 안 남았어.\"",
+   "expected": "오는 길에 우유 좀 사다 줄래? 냉장고에 이제 거의 안 남았어."
+  },
+  {
+   "id": "zh-01",
+   "text": "你先上楼吧，我把垃圾扔了就来。",
+   "output": "\"먼저 올라가 있어, 쓰레기 버리고 바로 갈게.\"",
+   "expected": "먼저 올라가 있어, 쓰레기 버리고 바로 갈게."
+  },
+  {
+   "id": "zh-02",
+   "text": "财务部已完成对账，尚有两笔款项待客户确认。请销售团队在周三下班前汇总反馈，以便我们按时结账。",
+   "output": "{\"text\": \"재무부에서 대조 작업을 완료하였으나, 아직 고객의 확인이 필요한 미결제 항목이 두 건 있습니다. 기한 내에 결산을 마칠 수 있도록 영업팀에서는 수요일 퇴근 전까지 취합하여 피드백해 주시기 바랍니다.\", \"source_language\": \"Chinese\", \"target_language\": \"Korean\"}",
+   "expected": "재무부에서 대조 작업을 완료하였으나, 아직 고객의 확인이 필요한 미결제 항목이 두 건 있습니다. 기한 내에 결산을 마칠 수 있도록 영업팀에서는 수요일 퇴근 전까지 취합하여 피드백해 주시기 바랍니다."
+  },
+  {
+   "id": "zh-03",
+   "text": "2026年6月14日，谭照禾在杭州东站拿到了24份展会资料，领取编号是 HZ-318。",
+   "output": "{\"text\": \"2026년 6월 14일, 탄자오허(谭照禾)는 항저우 동역에서 24개의 전시 자료를 받았으며, 수령 번호는 HZ-318입니다.\"}",
+   "expected": "2026년 6월 14일, 탄자오허(谭照禾)는 항저우 동역에서 24개의 전시 자료를 받았으며, 수령 번호는 HZ-318입니다."
+  },
+  {
+   "id": "zh-04",
+   "text": "八字还没一撇呢，你就开始挑办公室了？",
+   "output": "\"아직 시작도 안 했는데, 벌써 사무실부터 고르는 거야?\"",
+   "expected": "아직 시작도 안 했는데, 벌써 사무실부터 고르는 거야?"
+  },
+  {
+   "id": "zh-06",
+   "text": "2025年11月3日，乔闻栖从青岛寄出8箱样品，运单号为 QD-572。",
+   "output": "{\"text\": \"2025년 11월 3일, 乔闻栖는 칭다오에서 샘플 8박스를 발송했으며, 운송장 번호는 QD-572입니다.\"}",
+   "expected": "2025년 11월 3일, 乔闻栖는 칭다오에서 샘플 8박스를 발송했으며, 운송장 번호는 QD-572입니다."
+  },
+  {
+   "id": "fr-03",
+   "text": "Si le journal indique `DISK_FULL`, libérez de l’espace avant de relancer l’export. Le réglage `max_retries=0` désactive les nouvelles tentatives automatiques.",
+   "output": "{\"text\": \"로그에 `DISK_FULL`이 표시되면 내보내기를 다시 시작하기 전에 공간을 확보하십시오. `max_retries=0` 설정은 자동 재시도를 비활성화합니다.\", \"source_language\": \"French\", \"target_language\": \"Korean\"}",
+   "expected": "로그에 `DISK_FULL`이 표시되면 내보내기를 다시 시작하기 전에 공간을 확보하십시오. `max_retries=0` 설정은 자동 재시도를 비활성화합니다."
+  },
+  {
+   "id": "pt-03",
+   "text": "O serviço retorna `HTTP 429` quando o limite de requisições é atingido. Aguarde o intervalo indicado no cabeçalho `Retry-After` antes de tentar novamente.",
+   "output": "{\"text\": \"요청 제한에 도달하면 서비스는 `HTTP 429`를 반환합니다. 다시 시도하기 전에 `Retry-After` 헤더에 표시된 간격만큼 기다려 주십시오.\", \"source_language\": \"Portuguese\", \"target_language\": \"Korean\"}",
+   "expected": "요청 제한에 도달하면 서비스는 `HTTP 429`를 반환합니다. 다시 시도하기 전에 `Retry-After` 헤더에 표시된 간격만큼 기다려 주십시오."
+  },
+  {
+   "id": "it-02",
+   "text": "Dai, vuota il sacco: chi ti ha detto che la cena era stata annullata?",
+   "output": "\"자, 솔직하게 말해봐. 저녁 식사가 취소됐다고 누가 그래?\"",
+   "expected": "자, 솔직하게 말해봐. 저녁 식사가 취소됐다고 누가 그래?"
+  },
+  {
+   "id": "el-04",
+   "text": "Λάβαμε τα σχόλιά σας για το σχέδιο σύμβασης. Θα σας στείλουμε την αναθεωρημένη έκδοση έως την Πέμπτη, αφού την εγκρίνει το νομικό τμήμα.",
+   "output": "\"계약서 초안에 대한 귀하의 의견을 잘 받았습니다. 법무팀의 승인을 거쳐 목요일까지 수정본을 보내드리겠습니다.\"",
+   "expected": "계약서 초안에 대한 귀하의 의견을 잘 받았습니다. 법무팀의 승인을 거쳐 목요일까지 수정본을 보내드리겠습니다."
+  }
+ ],
+ "gemma4:latest": [
+  {
+   "id": "en-01",
+   "text": "Can you grab my keys off the kitchen counter on your way out?",
+   "output": "나가면서 부엌 조리대 위에 있는 내 열쇠 좀 가져다줄 수 있어?"
+  },
+  {
+   "id": "en-02",
+   "text": "The supplier has confirmed the revised delivery window. Please update the procurement schedule and flag any orders that may be affected. We will review the changes at Friday's operations meeting.",
+   "output": "공급업체가 수정된 배송 기간을 확인했습니다. 구매 일정을 업데이트하고 영향을 받을 수 있는 주문을 표시해 주십시오. 금요일 운영 회의에서 변경 사항을 검토할 것입니다."
+  },
+  {
+   "id": "en-03",
+   "text": "On October 18, 2026, Mira Vale delivered 48 barcode scanners to the North Quay depot in Bristol.",
+   "output": "2026년 10월 18일에 미라 베일은 브리스톨의 노스 퀘이 창고에 48개의 바코드 스캐너를 배달했습니다."
+  },
+  {
+   "id": "en-04",
+   "text": "We haven't signed anything yet, so don't count your chickens before they hatch.",
+   "output": "아직 아무것도 서명하지 않았으니, 너무 앞서가지 마세요."
+  },
+  {
+   "id": "en-05",
+   "text": "The worker logged `QUEUE_FULL` and dropped the current job. Set `queue.capacity=256` in `/etc/relay.conf` and restart the worker.",
+   "output": "작업자가 `QUEUE_FULL`을 기록하고 현재 작업을 중단했습니다. `/etc/relay.conf`에서 `queue.capacity=256`으로 설정하고 워커를 다시 시작하십시오."
+  },
+  {
+   "id": "en-06",
+   "text": "On March 7, 2025, Tavin Reed booked 3 rooms at the Alder Lantern Hotel in Leeds under reservation code AL-906.",
+   "output": "2025년 3월 7일에 Tavin Reed는 예약 코드 AL-906으로 리즈에 있는 Alder Lantern Hotel에 3개의 객실을 예약했습니다."
+  },
+  {
+   "id": "en-07",
+   "text": "I can cover your shift this once, but don't make a habit of asking me at the last minute.",
+   "output": "이번 한 번은 제가 근무를 대신할 수 있지만, 막판에 저한테 부탁하는 버릇은 들이지 마세요."
+  },
+  {
+   "id": "en-08",
+   "text": "Don't send the invoice unless both managers have approved it, even if the client asks for a copy.",
+   "output": "두 관리자 모두 승인하지 않은 한 송장을 보내지 마십시오. 고객이 사본을 요청하더라도 마찬가지입니다."
+  },
+  {
+   "id": "ja-01",
+   "text": "帰りに牛乳買ってきてくれる？ 冷蔵庫にもうほとんど残ってないんだ。",
+   "output": "돌아오는 길에 우유 좀 사다 줄래? 냉장고에 거의 안 남았어."
+  },
+  {
+   "id": "ja-02",
+   "text": "先方から見積書の差し替え依頼がありました。修正版は部内で確認のうえ、金曜日までに先方へ送付します。",
+   "output": "상대방으로부터 견적서 교체 요청이 있었습니다. 수정본은 내부에서 확인한 후 금요일까지 상대방에게 송부하겠습니다."
+  },
+  {
+   "id": "ja-03",
+   "text": "2026年4月12日、霧浜澄乃は名古屋港で温度計36台をみなと青葉物流に引き渡した。",
+   "output": "2026년 4월 12일, 키리하마 스미노는 나고야항에서 온도계 36대를 미나토 아오바 물류에 인계했다."
+  },
+  {
+   "id": "ja-04",
+   "text": "そんなに根を詰めると明日までもたないよ。少し休んだら？",
+   "output": "그렇게 무리하면 내일까지 못 버텨. 좀 쉬는 건 어때?"
+  },
+  {
+   "id": "ja-05",
+   "text": "ログに `CACHE_MISS` が出た直後、処理はDBにフォールバックしました。`cache_ttl` の単位は秒です。",
+   "output": "로그에 `CACHE_MISS`가 발생한 직후, 처리는 DB로 폴백되었습니다. `cache_ttl`의 단위는 초입니다."
+  },
+  {
+   "id": "ja-06",
+   "text": "2025年9月8日、波代理久は金沢駅で資料18部を受け取った。受付番号は KZ-407 だった。",
+   "output": "2025년 9월 8일, 하미 대리쿠는 가나자와역에서 자료 18부를 받았다. 접수 번호는 KZ-407이었다."
+  },
+  {
+   "id": "ja-07",
+   "text": "直前になって仕様を変えるなんて、さすがに寝耳に水だったよ。",
+   "output": "막판에 사양을 바꾸다니, 정말 깜짝 놀랐어."
+  },
+  {
+   "id": "ja-08",
+   "text": "たとえ空席があっても、予約番号が確認できない限り、入場はお断りします。",
+   "output": "빈 좌석이 있더라도 예약 번호가 확인되지 않으면 입장을 거부합니다."
+  },
+  {
+   "id": "zh-01",
+   "text": "你先上楼吧，我把垃圾扔了就来。",
+   "output": "먼저 위층으로 올라가세요, 제가 쓰레기 버리고 갈게요."
+  },
+  {
+   "id": "zh-02",
+   "text": "财务部已完成对账，尚有两笔款项待客户确认。请销售团队在周三下班前汇总反馈，以便我们按时结账。",
+   "output": "재무팀에서 대조를 완료했으며, 고객 확인이 필요한 두 건의 금액이 남아 있습니다. 제때 결제를 진행할 수 있도록 영업팀은 수요일 퇴근 전까지 피드백을 취합해 주십시오."
+  },
+  {
+   "id": "zh-03",
+   "text": "2026年6月14日，谭照禾在杭州东站拿到了24份展会资料，领取编号是 HZ-318。",
+   "output": "2026년 6월 14일, 탄자오허는 항저우 동역에서 전시회 자료 24부를 받았으며, 수령 번호는 HZ-318입니다."
+  },
+  {
+   "id": "zh-04",
+   "text": "八字还没一撇呢，你就开始挑办公室了？",
+   "output": "사주도 아직 안 나왔는데, 벌써 사무실을 고르다니?"
+  },
+  {
+   "id": "zh-05",
+   "text": "日志显示 `WRITE_TIMEOUT`。只有在 `retry_enabled=true` 时，服务才会重试写入，最多重试 3 次。",
+   "output": "로그에는 `WRITE_TIMEOUT`이 표시됩니다. `retry_enabled=true`일 때만 서비스가 최대 3회까지 쓰기를 재시도합니다."
+  },
+  {
+   "id": "zh-06",
+   "text": "2025年11月3日，乔闻栖从青岛寄出8箱样品，运单号为 QD-572。",
+   "output": "2025년 11월 3일, 차오원치(乔闻栖)는 칭다오에서 8상자의 샘플을 발송했으며, 운송장 번호는 QD-572입니다."
+  },
+  {
+   "id": "zh-07",
+   "text": "他嘴上说不在乎，转头就去问了三遍结果。",
+   "output": "그는 입으로는 신경 쓰지 않는다고 말했지만, 돌아서서 세 번이나 결과를 물어보았다."
+  },
+  {
+   "id": "zh-08",
+   "text": "除非对方书面同意，否则即使已经付款，我们也不能公开这份报告。",
+   "output": "상대방의 서면 동의가 없는 한, 대금을 지불했더라도 우리는 이 보고서를 공개할 수 없습니다."
+  },
+  {
+   "id": "fr-01",
+   "text": "Le 12 avril 2026, j’ai rendez-vous avec Nélie Brévot à 9 h devant la gare de Lyon-Perrache.",
+   "output": "2026년 4월 12일, 저는 리옹-페라슈 역 앞에서 9시에 넬리 브레보트와 약속이 있습니다."
+  },
+  {
+   "id": "fr-02",
+   "text": "Quand on lui a demandé de choisir une date, il a encore botté en touche.",
+   "output": "그에게 날짜를 선택하라고 요청했을 때, 그는 또 회피했습니다."
+  },
+  {
+   "id": "fr-03",
+   "text": "Si le journal indique `DISK_FULL`, libérez de l’espace avant de relancer l’export. Le réglage `max_retries=0` désactive les nouvelles tentatives automatiques.",
+   "output": "저널에 `DISK_FULL`이라고 표시되면 내보내기를 다시 시작하기 전에 공간을 확보하십시오. `max_retries=0` 설정은 자동 재시도를 비활성화합니다."
+  },
+  {
+   "id": "fr-04",
+   "text": "Nous avons bien reçu votre projet d’avenant. Le service juridique doit encore valider la clause de résiliation. Nous vous transmettrons nos observations d’ici jeudi.",
+   "output": "귀하의 부록 초안을 잘 받았습니다. 법무팀에서 해지 조항을 아직 승인해야 합니다. 목요일까지 저희의 의견을 전달해 드리겠습니다."
+  },
+  {
+   "id": "pt-01",
+   "text": "No dia 17 de agosto de 2026, combinei de encontrar a Lina Valdouro às 8h no Mercado Central de Belo Horizonte.",
+   "output": "2026년 8월 17일에 저는 벨로 오리존테 중앙 시장에서 리나 발두로를 8시에 만나기로 했습니다."
+  },
+  {
+   "id": "pt-02",
+   "text": "Ele disse que o conserto era simples, mas, na hora de pôr a mão na massa, chamou a irmã.",
+   "output": "그는 수리가 간단하다고 말했지만, 실제로 손을 대려고 할 때 여동생을 불렀다."
+  },
+  {
+   "id": "pt-03",
+   "text": "O serviço retorna `HTTP 429` quando o limite de requisições é atingido. Aguarde o intervalo indicado no cabeçalho `Retry-After` antes de tentar novamente.",
+   "output": "서비스는 요청 제한에 도달하면 `HTTP 429`를 반환합니다. 다시 시도하기 전에 `Retry-After` 헤더에 지정된 간격을 기다리십시오."
+  },
+  {
+   "id": "pt-04",
+   "text": "A equipe concluiu a conferência dos comprovantes. Os reembolsos aprovados serão pagos na próxima folha, e os casos pendentes voltarão aos responsáveis para complementação.",
+   "output": "팀은 영수증 확인을 완료했습니다. 승인된 환불금은 다음 급여일에 지급될 것이며, 보류 중인 사례는 보완을 위해 담당자에게 반환될 것입니다."
+  },
+  {
+   "id": "ar-01",
+   "text": "سألتقي بليان السالمي أمام محطة الرباط المدينة عند الساعة 9 صباحًا يوم 16 مايو 2026، ثم نذهب لشراء الخبز.",
+   "output": "2026년 5월 16일 오전 9시에 리바트 시내역 앞에서 라이안 알살미를 만날 것이고, 그런 다음 빵을 사러 갈 것입니다."
+  },
+  {
+   "id": "ar-02",
+   "text": "كنا نريد تهدئة النقاش، لكن تعليقه صب الزيت على النار.",
+   "output": "우리는 논쟁을 진정시키고 싶었지만, 그의 댓글은 불에 기름을 부은 격이었다."
+  },
+  {
+   "id": "ar-03",
+   "text": "إذا ظهر `AUTH_FAIL` في السجل، فتحقق من صلاحية الرمز. لا تُعد تشغيل الخدمة قبل تحديث ملف `/etc/gateway.conf`.",
+   "output": "로그에 `AUTH_FAIL`이 나타나면 토큰의 유효성을 확인하십시오. `/etc/gateway.conf` 파일을 업데이트하기 전에는 서비스를 다시 시작하지 마십시오."
+  },
+  {
+   "id": "ar-04",
+   "text": "استلمنا عرض الأسعار المعدل. يرجى تأكيد مدة سريانه قبل نهاية يوم الثلاثاء حتى نتمكن من استكمال إجراءات الشراء.",
+   "output": "수정된 견적서를 받았습니다. 구매 절차를 완료할 수 있도록 화요일 마감일 전에 유효 기간을 확인해 주십시오."
+  },
+  {
+   "id": "it-01",
+   "text": "Il 23 settembre 2026 ci vediamo alle 10 davanti al Duomo di Parma con Nives Valdieri, poi andiamo a prendere un caffè.",
+   "output": "2026년 9월 23일에 파르마 대성당 앞에서 10시에 니베스 발디에리와 만납시다. 그런 다음 커피를 마시러 갑시다."
+  },
+  {
+   "id": "it-02",
+   "text": "Dai, vuota il sacco: chi ti ha detto che la cena era stata annullata?",
+   "output": "다이, 봉투 비워: 저녁 식사가 취소되었다고 누가 말했어?"
+  },
+  {
+   "id": "it-03",
+   "text": "Il processo termina con il codice `EXIT_12` se manca il file `/opt/relay/config.toml`. Il parametro `timeout_ms` è espresso in millisecondi.",
+   "output": "파일 `/opt/relay/config.toml`이 누락되면 프로세스는 코드 `EXIT_12`로 종료됩니다. `timeout_ms` 매개변수는 밀리초로 표현됩니다."
+  },
+  {
+   "id": "it-04",
+   "text": "Abbiamo aggiornato il piano delle consegne in seguito alla chiusura del magazzino. Vi chiediamo di segnalare entro mercoledì gli ordini che non possono essere rinviati.",
+   "output": "창고 폐쇄에 따라 배송 계획을 업데이트했습니다. 연기할 수 없는 주문은 수요일까지 알려주시기를 요청합니다."
+  },
+  {
+   "id": "el-01",
+   "text": "Στις 19 Ιουνίου 2026 θα βρω τη Μυρτώ Λιόρα στις 8 το πρωί έξω από τον Λευκό Πύργο, για να πάμε για καφέ.",
+   "output": "2026년 6월 19일에 아침 8시에 백색 탑 밖에서 미르토 리오라를 만나 커피를 마시러 갈 것입니다."
+  },
+  {
+   "id": "el-02",
+   "text": "Μην το δένεις κόμπο ότι θα έρθει. Ούτε μήνυμα δεν έχει στείλει ακόμα.",
+   "output": "그가 올 거라고 묶어두지 마세요. 아직 메시지도 보내지 않았어요."
+  },
+  {
+   "id": "el-03",
+   "text": "Αν εμφανιστεί `TLS_ERROR`, ελέγξτε το πιστοποιητικό. Η ρύθμιση `verify_peer=true` ενεργοποιεί τον έλεγχο του πιστοποιητικού του διακομιστή.",
+   "output": "`TLS_ERROR`가 나타나면 인증서를 확인하십시오. `verify_peer=true` 설정은 서버 인증서 검사를 활성화합니다."
+  },
+  {
+   "id": "el-04",
+   "text": "Λάβαμε τα σχόλιά σας για το σχέδιο σύμβασης. Θα σας στείλουμε την αναθεωρημένη έκδοση έως την Πέμπτη, αφού την εγκρίνει το νομικό τμήμα.",
+   "output": "계약서 초안에 대한 귀하의 의견을 받았습니다. 법무팀의 승인을 받은 후 목요일까지 수정된 버전을 보내드리겠습니다."
+  }
+ ]
+}

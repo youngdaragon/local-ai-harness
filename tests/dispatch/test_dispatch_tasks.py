@@ -183,6 +183,39 @@ class DispatchTasks(unittest.TestCase):
         self.assertEqual([body["model"] for _, body in calls], [selected, "gemma4:latest"])
         self.assertIn("기존 백업은 삭제하지 마세요.", calls[1][1]["messages"][0]["content"])
 
+    def test_translation_unwraps_echoed_request_json_before_review(self):
+        source = self.directory / "maintenance.txt"
+        source.write_text("기존 백업은 삭제하지 마세요.", encoding="utf-8")
+        calls = self.ollama(
+            ("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+            ['{"text": "Do not delete the existing backups.", "source_language": "Korean", '
+             '"target_language": "English"}',
+             '{"outcome":"approved","reason":"Preserves the prohibition."}'],
+        )
+        code, job = self.cli("--task", "translate", "--input", str(source), "--source-language", "Korean",
+                             "--target-language", "English")
+        self.assertEqual(code, 0)
+        self.assertEqual(job["worker"]["artifact"]["result"], "Do not delete the existing backups.")
+        self.assertTrue(calls[1][1]["messages"][0]["content"].endswith(
+            "Candidate:\nDo not delete the existing backups."))
+
+    def test_translation_in_an_unknown_json_shape_goes_back_for_revision(self):
+        source = self.directory / "maintenance.txt"
+        source.write_text("기존 백업은 삭제하지 마세요.", encoding="utf-8")
+        calls = self.ollama(
+            ("gemma4:latest", "gemma4:26b-a4b-it-qat"),
+            ['{"translation": "Do not delete the existing backups."}',
+             "Do not delete the existing backups.",
+             '{"outcome":"approved","reason":"Preserves the prohibition."}'],
+        )
+        code, job = self.cli("--task", "translate", "--input", str(source), "--source-language", "Korean",
+                             "--target-language", "English")
+        self.assertEqual(code, 0)
+        first = job["worker_history"][0]
+        self.assertEqual((first["failure"], first["artifact"]["result"]), ("translation_not_plain_text", None))
+        self.assertTrue(calls[1][1]["prompt"].endswith("Review feedback to address:\ntranslation_not_plain_text"))
+        self.assertEqual(job["worker"]["artifact"]["result"], "Do not delete the existing backups.")
+
     def test_vision_sends_original_image_and_question_to_both_models(self):
         encoded = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/"
                    "x8AAwMCAO+j7iUAAAAASUVORK5CYII=")
