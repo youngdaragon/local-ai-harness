@@ -48,7 +48,7 @@ def _json_object(value):
     try:
         parsed = strict_json(value)
     except RecursionError:
-        return False
+        return False if value.lstrip().startswith("{") else None
     except ValueError:
         try:
             parsed = json.loads(value)
@@ -65,7 +65,7 @@ def plain_translation(text, output):
     The prompt sends the request as a JSON object. gemma4:26b-a4b-it-qat sometimes answers in that
     shape, or as the quoted JSON string value alone. Wrappers already in the source are kept.
     """
-    source_object = text.lstrip().startswith("{") and _json_object(text) is not None
+    source_object = _json_object(text) is not None
     unwrapped = output
     if output.startswith("{") and not source_object:
         value = _json_object(output)

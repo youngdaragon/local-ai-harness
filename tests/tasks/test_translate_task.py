@@ -115,6 +115,10 @@ class TranslateTaskTests(unittest.TestCase):
     def test_a_deeply_nested_array_source_still_checks_the_output(self):
         self.assertIsNone(plain_translation("[" * 1010 + "0" + "]" * 1010, '{"translation": "여기서 기다려."}'))
 
+    def test_keeps_a_deeply_nested_array_translation(self):
+        array = "[" * 1010 + "0" + "]" * 1010
+        self.assertEqual(plain_translation("Nested list.", '"' + array + '"'), array)
+
     def test_model_order_follows_translation_evaluation(self):
         self.assertEqual(list(WORKERS), ["gemma4:latest", "gemma4:26b-a4b-it-qat"])
 
