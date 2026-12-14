@@ -93,6 +93,10 @@ class TranslateTaskTests(unittest.TestCase):
         self.assertEqual(plain_translation("She said stop.", '"그녀는 \\"멈춰\\"라고 했다."'),
                          '그녀는 "멈춰"라고 했다.')
 
+    def test_keeps_backslashes_from_the_source_when_only_quotes_were_added(self):
+        self.assertEqual(plain_translation("Open C:\\new\\temp.", '"C:\\new\\temp.를 여세요."'),
+                         "C:\\new\\temp.를 여세요.")
+
     def test_rejects_json_objects_it_cannot_unwrap(self):
         for output in (
             '{"translation": "여기서 기다려."}',
@@ -101,11 +105,15 @@ class TranslateTaskTests(unittest.TestCase):
             '{"text": "{\\"translation\\": \\"여기서 기다려.\\"}"}',
             '{"text": "여기서", "text": "기다려."}',
             '{"text": ' * 3000 + '"x"' + '}' * 3000,
+            '"{\\"translation\\": \\"여기서 기다려.\\"}"',
             '{"text": "  "}',
             '""',
         ):
             with self.subTest(output=output[:80]):
                 self.assertIsNone(plain_translation("Wait here.", output))
+
+    def test_a_deeply_nested_array_source_still_checks_the_output(self):
+        self.assertIsNone(plain_translation("[" * 1010 + "0" + "]" * 1010, '{"translation": "여기서 기다려."}'))
 
     def test_model_order_follows_translation_evaluation(self):
         self.assertEqual(list(WORKERS), ["gemma4:latest", "gemma4:26b-a4b-it-qat"])
