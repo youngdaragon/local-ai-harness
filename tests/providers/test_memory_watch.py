@@ -119,26 +119,41 @@ class MeasuredCalls(QueueFixture):
         self.assertEqual(memory["before"], SHORT)
         self.assertEqual(memory["during"]["min_avail_phys"], PLENTY["avail_phys"])
 
-    def test_a_reading_that_ends_after_the_request_is_not_counted(self):
-        from threading import Event
-        reading, release = Event(), Event()
+    def late_reading(self, outcome):
+        """Run the worker while the sampler's reading starts during the request and ends after the reply."""
+        from threading import Event, Timer
+        first, entered, release = Event(), Event(), Event()
 
         def slow():
-            if not reading.is_set():
-                reading.set()  # the first reading is the one before the request
+            if not first.is_set():
+                first.set()  # the reading before the request
                 return dict(PLENTY)
+            if entered.is_set():
+                return dict(PLENTY)  # the reading after the call
+            entered.set()
             release.wait(5)
-            return dict(SHORT)
+            return outcome()
 
-        def quick(path, body):
-            sleep(0.1)  # the sampler is now inside a reading that ends after this reply
+        def reply_once_reading(path, body):
+            self.assertTrue(entered.wait(5))
+            Timer(0.3, release.set).start()  # the reading ends after this reply has reached the worker
             return {"model": body["model"], "done": True, "done_reason": "stop", "response": "hello"}
 
-        self.ollama.reply = quick
-        with patch.object(memory_watch, "read", slow), patch.object(memory_watch, "INTERVAL", 0.05):
-            from threading import Timer
-            Timer(0.4, release.set).start()
-            memory = self.run_worker()["gpu_queue"]["memory"]
+        self.ollama.reply = reply_once_reading
+        with patch.object(memory_watch, "read", slow), patch.object(memory_watch, "INTERVAL", 0.01):
+            return self.run_worker()["gpu_queue"]["memory"]
+
+    def test_a_reading_that_ends_after_the_request_is_not_counted(self):
+        memory = self.late_reading(lambda: dict(SHORT))
+        self.assertEqual(memory["status"], "measured")
+        self.assertEqual(memory["during"]["samples"], 0)
+
+    def test_a_reading_that_fails_after_the_request_ended_is_not_a_failure(self):
+        def fails():
+            raise OSError("late")
+
+        memory = self.late_reading(fails)
+        self.assertEqual(memory["status"], "measured")
         self.assertEqual(memory["during"]["samples"], 0)
 
     def test_a_request_shorter_than_one_interval_has_no_reading_during_it(self):

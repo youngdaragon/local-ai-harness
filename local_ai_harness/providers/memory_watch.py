@@ -136,7 +136,7 @@ def watch(model, *, num_ctx=None, model_bytes=None):
 
     def sampler():
         try:
-            while not stop.wait(INTERVAL):
+            while not stop.wait(INTERVAL) and not stop.is_set():
                 reading = read()
                 if stop.is_set():  # the request ended while this reading ran
                     return
@@ -144,7 +144,8 @@ def watch(model, *, num_ctx=None, model_bytes=None):
                 for key, source, pick in keys:
                     during[key] = pick(during.get(key, reading[source]), reading[source])
         except Exception as error:  # a reading must never reach the call
-            during["error"] = error
+            if not stop.is_set():  # one that ended after the request does not count either way
+                during["error"] = error
 
     thread = None
     try:
