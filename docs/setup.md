@@ -84,10 +84,10 @@ python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 
 ### Laya
 
-워커 라우팅, 로그 검수 어댑터, 이미지·소리 판정(`judge-media`)을 쓸 때만 [Laya 0.6.0](https://pypi.org/project/laya/0.6.0/)과 체크포인트를 준비하세요. 설치는 저장소의 `.runs/laya`(또는 `HARNESS_LAYA_ROOT`)에만 하고 전역 Python에는 설치하지 않습니다. `vision`·`audio` 추가 패키지는 이미지(Pillow·torchvision)와 소리 파일(soundfile)을 읽는 데 필요합니다. Windows의 PyPI torch는 CPU판이므로 별도 색인이 필요 없습니다. 첫 다운로드 이후 하네스에서 오프라인 CPU로 사용합니다. 저장소를 여러 개 쓰면 `laya/`와 `laya-cache/`를 담은 공유 경로를 `HARNESS_LAYA_ROOT`로 지정할 수 있습니다. [라우팅과 검수 동작](usage.md#선택-기능)
+워커 라우팅, 로그 검수 어댑터, 이미지·소리 판정(`judge-media`)을 쓸 때만 [Laya 0.6.0](https://pypi.org/project/laya/0.6.0/)과 체크포인트를 준비하세요. 0.5.3을 이미 설치했다면 `--upgrade`가 있어야 대상 폴더의 기존 패키지를 바꿉니다. 설치는 저장소의 `.runs/laya`(또는 `HARNESS_LAYA_ROOT`)에만 하고 전역 Python에는 설치하지 않습니다. `vision`·`audio` 추가 패키지는 이미지(Pillow·torchvision)와 소리 파일(soundfile)을 읽는 데 필요합니다. Windows의 PyPI torch는 CPU판이므로 별도 색인이 필요 없습니다. 첫 다운로드 이후 하네스에서 오프라인 CPU로 사용합니다. 저장소를 여러 개 쓰면 `laya/`와 `laya-cache/`를 담은 공유 경로를 `HARNESS_LAYA_ROOT`로 지정할 수 있습니다. [라우팅과 검수 동작](usage.md#선택-기능)
 
 ```sh
-python -m pip install --target .runs/laya "laya[vision,audio]==0.6.0"
+python -m pip install --upgrade --target .runs/laya "laya[vision,audio]==0.6.0"
 python route_laya.py --preload
 python route_laya.py --preload-media
 ```

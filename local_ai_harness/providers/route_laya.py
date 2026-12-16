@@ -42,11 +42,13 @@ def predict_media(packet):
     threshold does not carry over, and `calibrated` reports what Laya said about it.
     """
     kind = packet["media"]
+    if kind not in ("image", "audio"):
+        raise ValueError("media must be image or audio")
     question = {"type": "choice", "instructions": packet["question"], "criteria": packet["options"]}
     response = router().predict(None, {"answer": question}, **{kind: packet["path"]})
     answer = response["answers"]["answer"]
     result = {
-        "media": kind, "choice": answer.get("choice"), "confidence": answer.get("answer_confidence"),
+        "media": kind, "choice": answer.get("choice"), "answer_confidence": answer.get("answer_confidence"),
         "calibrated": answer.get("calibrated", response.get("calibrated")),
         **{key: answer[key] for key in ("route", "route_reason", "prediction_set", "abstain") if key in answer},
         "model": (response.get("routing") or {}).get("model"), "modality": response.get("modality"),

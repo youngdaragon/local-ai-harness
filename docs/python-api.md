@@ -107,8 +107,8 @@ if "totals" in result:
 `judge_media(question=..., options=..., image=None, audio=None)`
 
 - `image` 또는 `audio` 중 정확히 하나에 파일 경로를, `options`에 선택지 이름과 설명의 딕셔너리(두 개 이상)를 줍니다. Laya의 vega 판정기를 300초 한도의 별도 프로세스에서 오프라인으로 부릅니다. [Laya 준비](setup.md#laya)의 `--preload-media`가 먼저 필요합니다.
-- `payload["result"]`에는 `media`, `choice`, `confidence`(Laya의 `answer_confidence`), `calibrated`, `route`, `route_reason`, `prediction_set`, `abstain`, `model`, `modality`가 있고, 소리에는 받아 적은 `transcript`가 붙습니다. 값은 Laya 답 그대로이며 문턱을 적용하지 않습니다. 이미지·소리 답은 보정되지 않았으므로(`calibrated: False`) `confidence`를 워커 배정의 0.65 문턱처럼 쓰지 말고 `route`와 `abstain`을 봅니다.
-- 입력 오류는 `media_required`, `unreadable_input`, `question_required`, `options_invalid`, Laya 실패는 `laya_unavailable`(`failure`, `detail` 포함) 또는 `laya_timeout`으로 종료 코드 1을 반환합니다.
+- `payload["result"]`에는 `media`, `choice`, `answer_confidence`, `calibrated`, `route`, `route_reason`, `prediction_set`, `abstain`, `model`, `modality`가 있고, 소리에는 받아 적은 `transcript`가 붙습니다. 값은 Laya 답 그대로이며 문턱을 적용하지 않습니다. 이미지·소리 답은 보정되지 않았으므로(`calibrated: False`) `answer_confidence`를 워커 배정의 0.65 문턱처럼 쓰지 말고 `route`와 `abstain`을 봅니다.
+- 입력 오류는 `media_required`, `unreadable_input`, `question_required`, `options_invalid`, Laya 실패는 `laya_unavailable` 또는 `laya_timeout`으로 종료 코드 1을 반환합니다. 판정 프로세스가 예외를 보고했으면 `failure`(예외 이름)와 `detail`이 붙습니다.
 
 ```python
 from pathlib import Path

@@ -6,7 +6,7 @@
 
 - 고정 버전: `laya==0.5.3` → `laya[vision,audio]==0.6.0`(PyPI 최신). 설치는 `.runs/laya`(또는 `HARNESS_LAYA_ROOT`)에만 합니다. Windows PyPI의 torch 2.15.0은 `+cpu`판이라 별도 색인 없이 CPU판이 설치됩니다. 설치 278초(pip 캐시 일부 사용), 설치 폴더 987 MB.
 - 하네스가 쓰는 API(`Router(device="cpu")`, `predict(state, questions, model="english")`, `preload(["english"])`, `answers.worker.choice`·`answer_confidence`, `HF_HOME`·`HF_HUB_OFFLINE`)는 0.6.0에서 그대로입니다. 0.6.0의 새 규칙(도구 호출·모델 라우팅·AI-ops 질문을 vega로 보냄)은 명시한 `model=`보다 뒤에 적용되므로 워커 배정은 계속 영어 인코더에서 판정합니다. 같은 9개 배정 묶음(로그 1, 업무 4종 × 수정 유무)을 0.5.3과 0.6.0에 보내 선택과 신뢰도가 소수 넷째 자리까지 모두 같았습니다(호출당 약 4초, 둘 다 같음).
-- 새 진입점: `python harness.py judge-media --image|--audio FILE --question Q --option 이름=설명 ...`, Python `local_ai_harness.api.judge_media(...)`. Laya 답(`choice`, `confidence`, `calibrated`, `route`, `route_reason`, `prediction_set`, `abstain`, 소리면 `transcript`)을 그대로 돌려주고 0.65 문턱을 적용하지 않습니다. 판정은 300초 한도의 별도 프로세스에서 오프라인(`HF_HUB_OFFLINE=1`)으로 합니다.
+- 새 진입점: `python harness.py judge-media --image|--audio FILE --question Q --option 이름=설명 ...`, Python `local_ai_harness.api.judge_media(...)`. Laya 답(`choice`, `answer_confidence`, `calibrated`, `route`, `route_reason`, `prediction_set`, `abstain`, 소리면 `transcript`)을 그대로 돌려주고 0.65 문턱을 적용하지 않습니다. 판정은 300초 한도의 별도 프로세스에서 오프라인(`HF_HUB_OFFLINE=1`)으로 합니다.
 - `python route_laya.py --preload-media`: vega 판정기와, 처음 쓸 때에야 받는 시각·받아쓰기 모델까지 받습니다(작은 빈 이미지와 무음 소리로 한 번씩 판정). 74초, 받은 용량은 아래와 같습니다.
 
 | 모델 | 용도 | 용량 |

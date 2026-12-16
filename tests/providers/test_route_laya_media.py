@@ -31,12 +31,12 @@ class Router:
             calls.write(json.dumps({"state": state, "questions": questions, "kwargs": kwargs,
                                     "router": self.kwargs, "offline": os.environ["HF_HUB_OFFLINE"]}) + "\\n")
         answer = {"choice": "vertical", "answer_confidence": 0.41, "probabilities": {"vertical": 0.41},
-                  "prediction_set": ["vertical", "horizontal"], "abstain": False, "route": "review",
-                  "route_reason": "conformal set holds 2 options"}
+                  "prediction_set": ["vertical"], "abstain": False, "route": "auto",
+                  "route_reason": "conformal singleton, not abstaining"}
         out = {"answers": {"answer": answer}, "modality": "image", "calibrated": False,
                "routing": {"model": "vega", "reason": "image input"}}
         if "audio" in kwargs:
-            out.update(modality="text", transcript="please refund the order", asr="whisper")
+            out.update(modality="audio", transcript="please refund the order", asr="whisper")
         return out
 '''
 
@@ -73,9 +73,9 @@ class MediaJudgment(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 0, result.payload)
         self.assertEqual(result.payload["result"], {
-            "media": "image", "choice": "vertical", "confidence": 0.41, "calibrated": False,
-            "route": "review", "route_reason": "conformal set holds 2 options",
-            "prediction_set": ["vertical", "horizontal"], "abstain": False,
+            "media": "image", "choice": "vertical", "answer_confidence": 0.41, "calibrated": False,
+            "route": "auto", "route_reason": "conformal singleton, not abstaining",
+            "prediction_set": ["vertical"], "abstain": False,
             "model": "vega", "modality": "image",
         })
         self.assertEqual(result.payload["model_calls"], 1)
@@ -97,7 +97,7 @@ class MediaJudgment(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.payload)
         self.assertEqual(result.payload["result"]["media"], "audio")
         self.assertEqual(result.payload["result"]["transcript"], "please refund the order")
-        self.assertEqual(result.payload["result"]["modality"], "text")
+        self.assertEqual(result.payload["result"]["modality"], "audio")
         self.assertEqual(self.recorded()[0]["kwargs"], {"audio": str(self.audio.resolve())})
 
     def test_cli_prints_the_api_payload(self):
@@ -124,6 +124,7 @@ class MediaJudgment(unittest.TestCase):
             ({"image": self.image, "audio": self.audio, "question": "q", "options": OPTIONS}, "media_required"),
             ({"image": self.root / "absent.png", "question": "q", "options": OPTIONS}, "unreadable_input"),
             ({"image": self.root, "question": "q", "options": OPTIONS}, "unreadable_input"),
+            ({"image": self.root / "bad\x00name.png", "question": "q", "options": OPTIONS}, "unreadable_input"),
             ({"image": self.image, "question": " ", "options": OPTIONS}, "question_required"),
             ({"image": self.image, "question": "q", "options": {"only": "one"}}, "options_invalid"),
             ({"image": self.image, "question": "q", "options": {"": "a", "b": "b"}}, "options_invalid"),
@@ -152,6 +153,12 @@ class MediaJudgment(unittest.TestCase):
         self.assertEqual(result.exit_code, 1)
         self.assertEqual(result.payload["error"], "laya_unavailable")
         self.assertEqual(result.payload["failure"], "ImportError")
+
+    def test_media_child_refuses_video(self):
+        from local_ai_harness.providers import route_laya
+
+        with self.assertRaises(ValueError):
+            route_laya.predict_media({"media": "video", "path": str(self.image), "question": "q", "options": OPTIONS})
 
     def test_media_preload_downloads_the_vega_reader_online(self):
         from local_ai_harness.providers import route_laya

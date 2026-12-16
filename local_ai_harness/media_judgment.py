@@ -16,7 +16,11 @@ def judge_media(*, question, options, image=None, audio=None):
     if (image is None) == (audio is None):
         return RunResult(1, {"error": "media_required"})
     kind, path = ("image", image) if image is not None else ("audio", audio)
-    if not Path(path).is_file():
+    try:
+        readable = Path(path).is_file()
+    except (OSError, ValueError):
+        readable = False
+    if not readable:
         return RunResult(1, {"error": "unreadable_input", "media": kind})
     if not isinstance(question, str) or not question.strip():
         return RunResult(1, {"error": "question_required"})
