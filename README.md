@@ -34,7 +34,7 @@ python harness.py --help
 
 ## Python에서 호출하기
 
-저장소를 Python 모듈 검색 경로에 두고 `local_ai_harness.api`에서 `analyze_log`, `run_workload`, `dispatch`를 가져옵니다. [Python API 사용법](docs/python-api.md)에서 실행 예와 결과 형식을 확인할 수 있습니다.
+저장소를 Python 모듈 검색 경로에 두고 `local_ai_harness.api`에서 `analyze_log`, `run_workload`, `dispatch`, `judge_media`를 가져옵니다. [Python API 사용법](docs/python-api.md)에서 실행 예와 결과 형식을 확인할 수 있습니다.
 
 ## 코드 읽기
 

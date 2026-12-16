@@ -4,7 +4,7 @@ from pathlib import Path
 
 from local_ai_harness.api import (
     AssignRequest, DedupRequest, ImpactRequest, MinutesRequest, ReconcileRequest,
-    ReportRequest, SearchRequest, analyze_log, dispatch, inspect_log, run_workload,
+    ReportRequest, SearchRequest, analyze_log, dispatch, inspect_log, judge_media, run_workload,
 )
 from local_ai_harness.design_guidance import design_guidance
 from local_ai_harness.dispatch.task_runner import WORKERS
@@ -123,6 +123,12 @@ def build_parser():
     meaning.add_argument("--query", required=True)
     for command in (index, meaning):
         command.add_argument("--records", type=Path, default=ROOT / ".runs")
+    media = commands.add_parser("judge-media", help="ask Laya a choice question about an image or a recording")
+    source = media.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", type=Path)
+    source.add_argument("--audio", type=Path)
+    media.add_argument("--question", required=True)
+    media.add_argument("--option", action="append", required=True, help="NAME=DESCRIPTION, at least two")
     run = commands.add_parser("run", help="assess one request in a UTF-8 log")
     run.add_argument("--request-id", required=True)
     run.add_argument("--log", type=Path, required=True)
@@ -171,6 +177,12 @@ def main(argv=None):
     elif args.command == "semantic-search":
         from local_ai_harness import semantic_index
         result = semantic_index.search(args.root, args.query, records=args.records)
+    elif args.command == "judge-media":
+        options = dict(option.split("=", 1) for option in args.option if "=" in option)
+        if len(options) < len(args.option):
+            result = RunResult(1, {"error": "options_invalid"})
+        else:
+            result = judge_media(image=args.image, audio=args.audio, question=args.question, options=options)
     elif args.command == "design-guidance":
         result = design_guidance(args.prompt, dry_run=args.dry_run)
     else:

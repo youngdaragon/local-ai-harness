@@ -31,7 +31,7 @@ python harness.py reconcile --orders examples/sora-art-market/orders.csv --payme
 | DOCX 문서 작업 | `python -m pip install "python-docx>=1.2,<2"`. TXT·Markdown은 기본으로 읽습니다. [문서 입력 제한](usage.md#번역-이미지-분석-python-생성-문서-편집) |
 | WAV 전사 | [whisper.cpp 실행 파일](https://github.com/ggml-org/whisper.cpp/releases)과 [GGML 가중치](https://huggingface.co/ggerganov/whisper.cpp) 설치. 예제 영어 음성에는 `ggml-base.en.bin`, 한국어에는 다국어 모델인 `ggml-base.bin` 등을 사용하세요. |
 | 로컬 모델이 필요한 업무 | 아래 [Ollama](#ollama)에서 해당 업무의 태그만 준비 |
-| `dispatch`의 워커 라우팅 또는 선택형 검수 어댑터 | 아래 [Laya](#laya) 준비 |
+| `dispatch`의 워커 라우팅, 선택형 검수 어댑터, 이미지·소리 판정 `judge-media` | 아래 [Laya](#laya) 준비 |
 | 도서관 예제의 후보 채점·실행 | [Docker](https://docs.docker.com/get-docker/) 설치 후 `docker version`의 Server 확인. [고정 이미지와 예제 명령](usage.md#도서관-단일-함수-생성-예제) |
 
 음성 입력은 16 kHz 모노 PCM16 WAV(최대 10분)입니다. PowerShell 예제의 두 경로를 실제 설치 위치로 바꾸세요. `whisper-cli`가 PATH에 있으면 `WHISPER_CLI` 설정은 생략할 수 있습니다. 기존 전사문은 `minutes --transcript FILE`로 바로 읽습니다.
@@ -84,12 +84,15 @@ python -c "from local_ai_harness.providers.transports import MODELS, TASK_MODELS
 
 ### Laya
 
-워커 라우팅이나 로그 검수 어댑터를 쓸 때만 [Laya 0.5.3](https://pypi.org/project/laya/0.5.3/)과 영어 체크포인트를 준비하세요. 첫 다운로드 이후 하네스에서 오프라인 CPU로 사용합니다. 저장소를 여러 개 쓰면 `laya/`와 `laya-cache/`를 담은 공유 경로를 `HARNESS_LAYA_ROOT`로 지정할 수 있습니다. [라우팅과 검수 동작](usage.md#선택-기능)
+워커 라우팅, 로그 검수 어댑터, 이미지·소리 판정(`judge-media`)을 쓸 때만 [Laya 0.6.0](https://pypi.org/project/laya/0.6.0/)과 체크포인트를 준비하세요. 설치는 저장소의 `.runs/laya`(또는 `HARNESS_LAYA_ROOT`)에만 하고 전역 Python에는 설치하지 않습니다. `vision`·`audio` 추가 패키지는 이미지(Pillow·torchvision)와 소리 파일(soundfile)을 읽는 데 필요합니다. Windows의 PyPI torch는 CPU판이므로 별도 색인이 필요 없습니다. 첫 다운로드 이후 하네스에서 오프라인 CPU로 사용합니다. 저장소를 여러 개 쓰면 `laya/`와 `laya-cache/`를 담은 공유 경로를 `HARNESS_LAYA_ROOT`로 지정할 수 있습니다. [라우팅과 검수 동작](usage.md#선택-기능)
 
 ```sh
-python -m pip install --target .runs/laya laya==0.5.3
+python -m pip install --target .runs/laya "laya[vision,audio]==0.6.0"
 python route_laya.py --preload
+python route_laya.py --preload-media
 ```
+
+`--preload`는 워커 라우팅용 영어 체크포인트(약 0.8 GB)를 받습니다. `--preload-media`는 이미지·소리 판정에만 필요한 vega 판정기(`nandakishorm/vega-U`), 그 읽기 모델(`Qwen/Qwen3.5-0.8B`), 받아쓰기 모델(`distil-whisper/distil-small.en`)을 합쳐 약 2.1 GB 받습니다. 판정 경로를 한 번씩 실행해 처음 쓸 때 받는 모델까지 내려받습니다. 패키지 설치는 약 1 GB입니다. 측정값은 [Laya 0.6.0 보고서](laya-0.6-media.md)에 있습니다.
 
 ## Orca 봇 홈 채팅
 
