@@ -124,7 +124,6 @@ class MediaJudgment(unittest.TestCase):
             ({"image": self.image, "audio": self.audio, "question": "q", "options": OPTIONS}, "media_required"),
             ({"image": self.root / "absent.png", "question": "q", "options": OPTIONS}, "unreadable_input"),
             ({"image": self.root, "question": "q", "options": OPTIONS}, "unreadable_input"),
-            ({"image": self.root / "bad\x00name.png", "question": "q", "options": OPTIONS}, "unreadable_input"),
             ({"image": self.image, "question": " ", "options": OPTIONS}, "question_required"),
             ({"image": self.image, "question": "q", "options": {"only": "one"}}, "options_invalid"),
             ({"image": self.image, "question": "q", "options": {"": "a", "b": "b"}}, "options_invalid"),
@@ -134,6 +133,10 @@ class MediaJudgment(unittest.TestCase):
             with self.subTest(error=error):
                 result = judge_media(**arguments)
                 self.assertEqual((result.exit_code, result.payload["error"]), (1, error))
+        for error in (PermissionError("denied"), ValueError("embedded null")):
+            with self.subTest(error=type(error).__name__), patch.object(Path, "is_file", side_effect=error):
+                result = judge_media(image=self.image, question="q", options=OPTIONS)
+                self.assertEqual((result.exit_code, result.payload["error"]), (1, "unreadable_input"))
         self.assertFalse(self.calls.exists())
 
     def test_cli_rejects_an_option_without_a_description(self):
