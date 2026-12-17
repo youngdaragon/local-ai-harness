@@ -318,6 +318,7 @@ class GateDecisions(unittest.TestCase):
             "run": {"--log", "--free-config", "--records"}, "eval": {"--records"},
             "screen-output": {"--input"}, "flag-injection": {"--input"},
             "index": {"--root", "--records"}, "semantic-search": {"--root", "--records"},
+            "judge-media": {"--image", "--audio"},
         })
 
     def test_direct_harness_runs_still_read_outside_paths(self):
